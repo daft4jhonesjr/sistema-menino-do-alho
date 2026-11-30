@@ -17,7 +17,12 @@ imports nos blueprints.
   manual ``/processar_documentos``.
 * ``_listar_documentos_recem_chegados()`` — usado no dashboard para
   alimentar a fila visual de pendentes; combina o passo de listar com
-  o processamento incremental.
+  o processamento incremental e reconcilia órfãos já efetivamente
+  vinculados (``caminho_nf``/``caminho_boleto`` preenchidos).
+* ``_sincronizar_documentos_pendentes_apos_vinculo()`` — preenche
+  ``Documento.venda_id`` em órfãos da mesma NF/tipo/path após um vínculo.
+* ``_venda_referencia_arquivo_documento()`` — protege exclusão da fila
+  quando alguma venda ainda referencia o arquivo.
 * ``_empresa_id_para_documento(venda_id=None, fallback_user_id=None)``
   — resolve o ``empresa_id`` correto para gravar em um documento novo,
   prevenindo vazamento entre tenants quando o upload vem do bot externo.
@@ -37,6 +42,8 @@ from app import (
     _resolver_caminho_documento_seguro,
     _reprocessar_boletos_atualizar_extracao,
     _reprocessar_vencimentos_vendas,
+    _sincronizar_documentos_pendentes_apos_vinculo,
+    _venda_referencia_arquivo_documento,
 )
 
 # O lock vive em services.concorrencia (sem dependências do projeto) para
@@ -54,5 +61,7 @@ __all__ = [
     '_resolver_caminho_documento_seguro',
     '_reprocessar_boletos_atualizar_extracao',
     '_reprocessar_vencimentos_vendas',
+    '_sincronizar_documentos_pendentes_apos_vinculo',
+    '_venda_referencia_arquivo_documento',
     '_doc_processing_lock',
 ]

@@ -94,6 +94,8 @@ from services.documentos_services import (
     _empresa_id_para_documento, _resolver_caminho_documento_seguro,
     _reprocessar_boletos_atualizar_extracao,
     _reprocessar_vencimentos_vendas,
+    _sincronizar_documentos_pendentes_apos_vinculo,
+    _venda_referencia_arquivo_documento,
     _doc_processing_lock,
 )
 
@@ -400,11 +402,41 @@ def debug_texto_arquivo(id):
 
 @documentos_bp.route('/arquivo/<int:id>/deletar', methods=['POST'])
 def deletar_arquivo_dashboard(id):
-    """Exclui documento com tolerância a falhas na remoção física."""
+    """Exclui documento com tolerância a falhas na remoção física.
+
+    Proteção: se alguma ``Venda`` já referencia ``url_arquivo``/``caminho_arquivo``
+    em ``caminho_nf`` ou ``caminho_boleto``, NÃO apaga o arquivo no Cloudinary
+    nem limpa a venda — remove apenas o registro órfão/duplicado em ``Documento``.
+    """
     doc_id = int(id)
     documento = query_documentos_tenant().filter_by(id=doc_id).first_or_404()
     if not _usuario_pode_gerenciar_documento(documento):
         return jsonify(ok=False, mensagem='Acesso negado.'), 403
+
+    venda_em_uso = _venda_referencia_arquivo_documento(documento)
+    if venda_em_uso is not None:
+        try:
+            # Arquivo ainda serve a venda: NÃO apaga Cloudinary/disco, NÃO limpa
+            # a venda e NÃO remove o Documento (ícone da listagem depende dele).
+            # Apenas marca venda_id para sair da fila de Recém-Chegados.
+            if not documento.venda_id:
+                documento.venda_id = venda_em_uso.id
+            if not documento.empresa_id and venda_em_uso.empresa_id:
+                documento.empresa_id = venda_em_uso.empresa_id
+            db.session.commit()
+            limpar_cache_dashboard()
+            current_app.logger.info(
+                f"[deletar_arquivo_dashboard] Doc {doc_id} reconciliado com "
+                f"venda {venda_em_uso.id} (arquivo preservado)."
+            )
+            return jsonify(
+                ok=True,
+                mensagem='Documento já estava em uso na venda e foi removido da fila. O arquivo foi preservado.',
+            )
+        except Exception as e:
+            db.session.rollback()
+            current_app.logger.error(f"Erro ao proteger exclusão do documento {doc_id}: {e}")
+            return jsonify(ok=False, mensagem='Erro ao excluir documento no banco de dados.'), 500
 
     try:
         if documento.public_id or documento.url_arquivo:
@@ -458,11 +490,30 @@ def deletar_arquivos_massa():
 
     try:
         for documento in documentos:
+            venda_em_uso = _venda_referencia_arquivo_documento(documento)
+            if venda_em_uso is not None:
+                # Não apaga Cloudinary/disco nem o Documento: só marca venda_id.
+                if not documento.venda_id:
+                    documento.venda_id = venda_em_uso.id
+                if not documento.empresa_id and venda_em_uso.empresa_id:
+                    documento.empresa_id = venda_em_uso.empresa_id
+                continue
+
             if documento.public_id and (os.environ.get('CLOUDINARY_URL') or current_app.config.get('CLOUDINARY_URL')):
                 try:
                     cloudinary.uploader.destroy(documento.public_id, resource_type='raw', timeout=_EXTERNAL_TIMEOUT)
                 except Exception as ex:
                     current_app.logger.error(f"Erro ao excluir do Cloudinary {documento.public_id}: {ex}")
+            caminho_rel = (documento.caminho_arquivo or '').strip()
+            if caminho_rel:
+                caminho_abs = os.path.join(current_app.root_path, caminho_rel)
+                if os.path.isfile(caminho_abs):
+                    try:
+                        os.remove(caminho_abs)
+                    except OSError as ex:
+                        current_app.logger.warning(
+                            f"Não foi possível remover arquivo local {caminho_abs}: {ex}"
+                        )
             db.session.delete(documento)
 
         db.session.commit()
@@ -1410,15 +1461,40 @@ def admin_arquivos_deletar_massa():
         return redirect(url_for('documentos.admin_arquivos'))
     try:
         docs = query_documentos_tenant().filter(Documento.id.in_(ids)).all()
+        removidos = 0
+        preservados = 0
         for d in docs:
+            venda_em_uso = _venda_referencia_arquivo_documento(d)
+            if venda_em_uso is not None:
+                # Arquivo em uso na venda: não apaga Cloudinary nem o Documento.
+                if not d.venda_id:
+                    d.venda_id = venda_em_uso.id
+                if not d.empresa_id and venda_em_uso.empresa_id:
+                    d.empresa_id = venda_em_uso.empresa_id
+                preservados += 1
+                continue
             if d.public_id and (os.environ.get('CLOUDINARY_URL') or current_app.config.get('CLOUDINARY_URL')):
                 try:
                     cloudinary.uploader.destroy(d.public_id, resource_type='raw', timeout=_EXTERNAL_TIMEOUT)
                 except Exception as ex:
                     current_app.logger.error(f"Erro ao excluir do Cloudinary {d.public_id}: {ex}")
             db.session.delete(d)
+            removidos += 1
         db.session.commit()
-        flash(f'{len(docs)} documento(s) excluído(s) com sucesso!', 'success')
+        if preservados and removidos:
+            flash(
+                f'{removidos} documento(s) excluído(s); {preservados} preservado(s) '
+                f'por estarem vinculados a vendas.',
+                'success',
+            )
+        elif preservados:
+            flash(
+                f'{preservados} documento(s) já estavam em uso em vendas e foram '
+                f'removidos da fila sem apagar o arquivo.',
+                'success',
+            )
+        else:
+            flash(f'{removidos} documento(s) excluído(s) com sucesso!', 'success')
     except Exception as e:
         db.session.rollback()
         current_app.logger.error(f"Erro ao deletar documentos em massa: {e}")
@@ -1733,6 +1809,13 @@ def vincular_documento_venda(id):
                 else:
                     if not (outra.caminho_nf or '').strip():
                         outra.caminho_nf = path
+
+        _sincronizar_documentos_pendentes_apos_vinculo(
+            venda,
+            documento.tipo,
+            path=path,
+            numero_nf=documento.numero_nf or documento.nf_extraida or venda.nf,
+        )
 
         db.session.commit()
         limpar_cache_dashboard()

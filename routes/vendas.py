@@ -75,7 +75,10 @@ from services.db_utils import (
 )
 from services.cache_utils import limpar_cache_dashboard
 from services.error_utils import erro_json
-from services.documentos_services import _listar_documentos_recem_chegados
+from services.documentos_services import (
+    _listar_documentos_recem_chegados,
+    _sincronizar_documentos_pendentes_apos_vinculo,
+)
 from services.config_helpers import (
     registrar_log, get_hoje_brasil,
 )
@@ -1658,6 +1661,23 @@ def listar_vendas():
     # inconsistência real (filial sem boleto enquanto a matriz já tem).
     if houve_alteracao_transferencia:
         try:
+            # Sincroniza Documentos órfãos dos boletos herdados (sai da fila).
+            _paths_boleto_sync = set()
+            for _p in pedidos_agrupados:
+                for _v in _p.get('vendas') or []:
+                    _cb = (getattr(_v, 'caminho_boleto', None) or '').strip()
+                    if _cb:
+                        _paths_boleto_sync.add((_v.id, _cb, getattr(_v, 'nf', None)))
+            _vistos_path = set()
+            for _vid, _cb, _nf in _paths_boleto_sync:
+                if _cb in _vistos_path:
+                    continue
+                _vistos_path.add(_cb)
+                _v_ref = db.session.get(Venda, _vid)
+                if _v_ref is not None:
+                    _sincronizar_documentos_pendentes_apos_vinculo(
+                        _v_ref, 'BOLETO', path=_cb, numero_nf=_nf,
+                    )
             db.session.commit()
         except Exception:
             current_app.logger.error(
@@ -4512,6 +4532,16 @@ def clonar_documentos_por_nf(id):
             ),
         }), 400
 
+    # Marca Documentos órfãos da mesma NF/path para saírem da fila de Recém-Chegados.
+    if copiou_nf:
+        _sincronizar_documentos_pendentes_apos_vinculo(
+            venda_atual, 'NOTA_FISCAL', path=cn_fonte, numero_nf=nf_raw,
+        )
+    if copiou_boleto:
+        _sincronizar_documentos_pendentes_apos_vinculo(
+            venda_atual, 'BOLETO', path=cb_fonte, numero_nf=nf_raw,
+        )
+
     db.session.commit()
     limpar_cache_dashboard()
     mensagem = f'Sucesso! {arquivos_copiados} arquivo(s) copiado(s).'
@@ -4620,6 +4650,13 @@ def upload_manual_nf(id):
 
         for vv in vendas_pedido:
             vv.caminho_nf = path_persistido
+
+        _sincronizar_documentos_pendentes_apos_vinculo(
+            venda,
+            'NOTA_FISCAL',
+            path=path_persistido,
+            numero_nf=getattr(venda, 'nf', None) or getattr(documento, 'numero_nf', None),
+        )
 
         db.session.commit()
         limpar_cache_dashboard()
