@@ -8709,7 +8709,8 @@ function executarExclusaoArquivo(id, botaoEl) {
         });
     })
     .then(function(data) {
-        if (typeof showToast === 'function') showToast('Arquivo excluído com sucesso.', 'success');
+        var msgOk = (data && data.mensagem) ? data.mensagem : 'Arquivo excluído com sucesso.';
+        if (typeof showToast === 'function') showToast(msgOk, 'success');
         var card = document.getElementById('doc-' + id);
         if (card) {
             card.remove();

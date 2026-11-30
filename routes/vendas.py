@@ -4636,11 +4636,14 @@ def upload_manual_nf(id):
         empresa_id = getattr(venda, 'empresa_id', None)
         usuario_id = current_user.id if current_user.is_authenticated else None
 
+        nf_venda = (getattr(venda, 'nf', None) or '').strip() or None
         documento = Documento(
             caminho_arquivo=caminho_relativo,
             url_arquivo=url_nuvem,
             public_id=public_id_nuvem,
             tipo='NOTA_FISCAL',
+            numero_nf=nf_venda,
+            nf_extraida=nf_venda,
             venda_id=venda.id,
             usuario_id=usuario_id,
             empresa_id=empresa_id,
@@ -4655,7 +4658,7 @@ def upload_manual_nf(id):
             venda,
             'NOTA_FISCAL',
             path=path_persistido,
-            numero_nf=getattr(venda, 'nf', None) or getattr(documento, 'numero_nf', None),
+            numero_nf=nf_venda or getattr(documento, 'numero_nf', None),
         )
 
         db.session.commit()

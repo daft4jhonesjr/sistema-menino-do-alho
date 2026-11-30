@@ -22,7 +22,8 @@ imports nos blueprints.
 * ``_sincronizar_documentos_pendentes_apos_vinculo()`` — preenche
   ``Documento.venda_id`` em órfãos da mesma NF/tipo/path após um vínculo.
 * ``_venda_referencia_arquivo_documento()`` — protege exclusão da fila
-  quando alguma venda ainda referencia o arquivo.
+  quando alguma venda referencia o arquivo **ou** já tem o mesmo tipo
+  vinculado à mesma NF (evita apagar Cloudinary/desvincular a venda).
 * ``_empresa_id_para_documento(venda_id=None, fallback_user_id=None)``
   — resolve o ``empresa_id`` correto para gravar em um documento novo,
   prevenindo vazamento entre tenants quando o upload vem do bot externo.

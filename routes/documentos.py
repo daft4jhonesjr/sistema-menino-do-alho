@@ -74,7 +74,7 @@ from services.auth_utils import (
     _e_admin_tenant, _usuario_pode_gerenciar_documento,
     _usuario_pode_gerenciar_venda, _resposta_sem_permissao,
 )
-from services.db_utils import query_tenant, query_documentos_tenant
+from services.db_utils import query_tenant, query_documentos_tenant, empresa_id_atual
 from services.cache_utils import limpar_cache_dashboard
 from services.error_utils import erro_json, erro_flash
 from services.config_helpers import _EXTERNAL_TIMEOUT
@@ -413,11 +413,14 @@ def deletar_arquivo_dashboard(id):
     if not _usuario_pode_gerenciar_documento(documento):
         return jsonify(ok=False, mensagem='Acesso negado.'), 403
 
-    venda_em_uso = _venda_referencia_arquivo_documento(documento)
+    venda_em_uso = _venda_referencia_arquivo_documento(
+        documento, empresa_id_fallback=empresa_id_atual(),
+    )
     if venda_em_uso is not None:
         try:
-            # Arquivo ainda serve a venda: NÃO apaga Cloudinary/disco, NÃO limpa
-            # a venda e NÃO remove o Documento (ícone da listagem depende dele).
+            # Venda já referencia o arquivo OU já tem NF/boleto da mesma NF:
+            # NÃO apaga Cloudinary/disco, NÃO limpa a venda, NÃO remove o
+            # Documento (ícone da listagem pode depender dele).
             # Apenas marca venda_id para sair da fila de Recém-Chegados.
             if not documento.venda_id:
                 documento.venda_id = venda_em_uso.id
@@ -489,8 +492,11 @@ def deletar_arquivos_massa():
         return jsonify(ok=False, status='erro', mensagem='Acesso negado para um ou mais documentos.'), 403
 
     try:
+        eid_fb = empresa_id_atual()
         for documento in documentos:
-            venda_em_uso = _venda_referencia_arquivo_documento(documento)
+            venda_em_uso = _venda_referencia_arquivo_documento(
+                documento, empresa_id_fallback=eid_fb,
+            )
             if venda_em_uso is not None:
                 # Não apaga Cloudinary/disco nem o Documento: só marca venda_id.
                 if not documento.venda_id:
@@ -1463,10 +1469,13 @@ def admin_arquivos_deletar_massa():
         docs = query_documentos_tenant().filter(Documento.id.in_(ids)).all()
         removidos = 0
         preservados = 0
+        eid_fb = empresa_id_atual()
         for d in docs:
-            venda_em_uso = _venda_referencia_arquivo_documento(d)
+            venda_em_uso = _venda_referencia_arquivo_documento(
+                d, empresa_id_fallback=eid_fb,
+            )
             if venda_em_uso is not None:
-                # Arquivo em uso na venda: não apaga Cloudinary nem o Documento.
+                # Arquivo/NF já em uso na venda: não apaga Cloudinary nem o Documento.
                 if not d.venda_id:
                     d.venda_id = venda_em_uso.id
                 if not d.empresa_id and venda_em_uso.empresa_id:

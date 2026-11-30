@@ -2777,14 +2777,53 @@ def _diagnosticar_vinculo_falhou(doc, vendas_com_nf_cache=None):
         }
 
 
+def _normalizar_path_arquivo(p):
+    """Normaliza path/URL para comparação (trim + remove query/fragment de URL)."""
+    p = (p or '').strip()
+    if not p:
+        return ''
+    if '://' in p:
+        p = p.split('#', 1)[0].split('?', 1)[0].rstrip('/')
+    return p
+
+
 def _paths_do_documento(doc):
-    """Retorna set com ``url_arquivo`` e ``caminho_arquivo`` não vazios do doc."""
+    """Retorna set com ``url_arquivo`` e ``caminho_arquivo`` normalizados do doc."""
     paths = set()
     for attr in ('url_arquivo', 'caminho_arquivo'):
-        p = (getattr(doc, attr, None) or '').strip()
-        if p:
-            paths.add(p)
+        raw = (getattr(doc, attr, None) or '').strip()
+        if not raw:
+            continue
+        paths.add(raw)
+        norm = _normalizar_path_arquivo(raw)
+        if norm:
+            paths.add(norm)
     return paths
+
+
+def _caminho_venda_casa_com_paths(caminho_venda, paths):
+    """True se o caminho da venda casa com algum path do documento."""
+    if not caminho_venda or not paths:
+        return False
+    raw = (caminho_venda or '').strip()
+    norm = _normalizar_path_arquivo(raw)
+    return bool(raw in paths or (norm and norm in paths))
+
+
+def _nf_do_documento(doc):
+    """NF utilizável do documento. Prefere ``numero_nf`` (UI/edição) a ``nf_extraida``.
+
+    Evita que cache OCR inválido (ex.: ``000`` → ``0``) esconda a NF real
+    exibida na fila e impeça a reconciliação com a venda.
+    """
+    for attr in ('numero_nf', 'nf_extraida'):
+        raw = (getattr(doc, attr, None) or '').strip()
+        if not raw:
+            continue
+        nf = _normalizar_nf(raw)
+        if nf and nf not in ('S/N', '0'):
+            return nf
+    return ''
 
 
 def _tipos_documento_equivalentes(tipo):
@@ -2801,12 +2840,19 @@ def _campo_caminho_venda_para_tipo(tipo):
     return 'caminho_boleto' if t == 'BOLETO' else 'caminho_nf'
 
 
+def _escopo_empresa_query_venda(q, eid):
+    """Aplica filtro de empresa permitindo legado sem ``empresa_id``."""
+    if eid is None:
+        return q
+    return q.filter(or_(Venda.empresa_id == eid, Venda.empresa_id.is_(None)))
+
+
 def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id_fallback=None):
     """Localiza venda que já referencia o arquivo ou já tem o mesmo tipo vinculado à NF.
 
     Critérios (mesma empresa):
       1. ``Venda.caminho_nf|caminho_boleto`` igual a ``doc.url_arquivo`` ou
-         ``doc.caminho_arquivo``;
+         ``doc.caminho_arquivo`` (com normalização de URL/trim);
       2. Mesma NF normalizada **e** o caminho correspondente já preenchido
          (documento órfão duplicado enquanto a venda já exibe ícone ativo).
 
@@ -2819,32 +2865,60 @@ def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id
     campo = _campo_caminho_venda_para_tipo(tipo)
     paths = _paths_do_documento(doc)
     eid = getattr(doc, 'empresa_id', None) or empresa_id_fallback
-    nf_doc = _normalizar_nf((getattr(doc, 'nf_extraida', None) or getattr(doc, 'numero_nf', None) or '').strip())
+    nf_doc = _nf_do_documento(doc)
 
     candidatas = list(vendas_com_nf_cache or [])
     if eid is not None:
-        candidatas = _vendas_da_empresa(candidatas, eid)
+        candidatas = [
+            v for v in candidatas
+            if getattr(v, 'empresa_id', None) in (None, eid)
+        ]
 
     # 1) Match por caminho/URL nas vendas em cache
     if paths:
         for v in candidatas:
-            caminho_v = (getattr(v, campo, None) or '').strip()
-            if caminho_v and caminho_v in paths:
+            if _caminho_venda_casa_com_paths(getattr(v, campo, None), paths):
                 return v
 
-        # Fallback DB: cobre vendas sem NF (fora do cache) ou cache vazio
+        # Fallback DB: exact + trim (vende com espaços / URL sem query)
         col = getattr(Venda, campo)
-        q = Venda.query.filter(col.in_(list(paths)), col.isnot(None), col != '')
-        if eid is not None:
-            q = q.filter(Venda.empresa_id == eid)
-        v_path = q.first()
+        lista = list(paths)
+        q = Venda.query.filter(col.isnot(None), col != '')
+        q = _escopo_empresa_query_venda(q, eid)
+        # Preferir match SQL exato; depois varrer candidatos com caminho preenchido
+        v_path = q.filter(col.in_(lista)).first()
         if v_path:
             return v_path
+        try:
+            v_trim = q.filter(func.trim(col).in_(lista)).first()
+            if v_trim:
+                return v_trim
+        except Exception:
+            db.session.rollback()
+        for v in q.limit(8000).all():
+            if _caminho_venda_casa_com_paths(getattr(v, campo, None), paths):
+                return v
 
     # 2) Mesma NF + caminho do tipo já preenchido na venda
-    if not nf_doc or nf_doc in ('S/N', '0'):
+    if not nf_doc:
         return None
     for v in candidatas:
+        caminho_v = (getattr(v, campo, None) or '').strip()
+        if not caminho_v:
+            continue
+        if _nf_match(nf_doc, _normalizar_nf(str(v.nf or ''))):
+            return v
+
+    # Fallback DB: cache pode não incluir a venda (limite 5000 / ordem indefinida)
+    col = getattr(Venda, campo)
+    q_nf = Venda.query.filter(
+        Venda.nf.isnot(None),
+        Venda.nf != '',
+        col.isnot(None),
+        col != '',
+    )
+    q_nf = _escopo_empresa_query_venda(q_nf, eid)
+    for v in q_nf.limit(8000).all():
         caminho_v = (getattr(v, campo, None) or '').strip()
         if not caminho_v:
             continue
@@ -2864,10 +2938,12 @@ def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numer
         return 0
     tipos = _tipos_documento_equivalentes(tipo)
     eid = getattr(venda, 'empresa_id', None)
-    path = (path or '').strip()
+    path = _normalizar_path_arquivo(path) or (path or '').strip()
     nf_ref = _normalizar_nf(
         (numero_nf or getattr(venda, 'nf', None) or '').strip()
     )
+    if nf_ref in ('S/N', '0'):
+        nf_ref = ''
 
     q = Documento.query.filter(
         Documento.venda_id.is_(None),
@@ -2876,16 +2952,15 @@ def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numer
     if eid is not None:
         q = q.filter(or_(Documento.empresa_id == eid, Documento.empresa_id.is_(None)))
 
+    path_set = {path} if path else set()
     atualizados = 0
     for doc in q.all():
         match = False
-        if path and path in _paths_do_documento(doc):
+        if path_set and _caminho_venda_casa_com_paths(path, _paths_do_documento(doc)):
             match = True
         elif nf_ref:
-            nf_doc = _normalizar_nf(
-                (getattr(doc, 'nf_extraida', None) or getattr(doc, 'numero_nf', None) or '').strip()
-            )
-            if nf_doc and nf_doc not in ('S/N', '0') and _nf_match(nf_doc, nf_ref):
+            nf_doc = _nf_do_documento(doc)
+            if nf_doc and _nf_match(nf_doc, nf_ref):
                 match = True
         if not match:
             continue
@@ -2896,28 +2971,24 @@ def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numer
     return atualizados
 
 
-def _venda_referencia_arquivo_documento(documento):
-    """Retorna uma ``Venda`` que referencia o arquivo do documento, se houver.
+def _venda_referencia_arquivo_documento(documento, empresa_id_fallback=None):
+    """Retorna uma ``Venda`` que já usa o arquivo OU já tem o tipo vinculado à NF.
 
-    Usado na exclusão da fila: se a venda já usa o PDF, não apagar Cloudinary
-    nem limpar ``caminho_nf``/``caminho_boleto``.
+    Usado na exclusão da fila: se a venda já usa o PDF (ou já tem NF/boleto
+    da mesma NF), NÃO apagar Cloudinary nem limpar ``caminho_nf``/``caminho_boleto``.
     """
     if documento is None:
         return None
-    paths = _paths_do_documento(documento)
-    if not paths:
-        return None
-    eid = getattr(documento, 'empresa_id', None)
-    lista = list(paths)
-    q = Venda.query.filter(
-        or_(
-            Venda.caminho_nf.in_(lista),
-            Venda.caminho_boleto.in_(lista),
-        )
+    eid_fb = empresa_id_fallback
+    if eid_fb is None:
+        try:
+            eid_fb = empresa_id_atual()
+        except Exception:
+            eid_fb = None
+    # Busca ampla: path normalizado OU mesma NF com caminho já preenchido
+    return _buscar_venda_que_ja_usa_documento(
+        documento, empresa_id_fallback=eid_fb or getattr(documento, 'empresa_id', None),
     )
-    if eid is not None:
-        q = q.filter(Venda.empresa_id == eid)
-    return q.first()
 
 
 def _listar_documentos_recem_chegados():
@@ -2954,6 +3025,7 @@ def _listar_documentos_recem_chegados():
         vendas_query = vendas_query.filter(Venda.empresa_id == eid_atual)
     vendas_com_nf_cache = vendas_query.options(joinedload(Venda.cliente)).limit(5000).all()
     documentos = []
+    reconciliados_pendentes = []
     for doc in docs:
         # ── RECONCILIAÇÃO: doc órfão já efetivamente vinculado na venda ───────
         # Cobre o caso em que caminho_nf/caminho_boleto foi preenchido sem
@@ -2963,26 +3035,13 @@ def _listar_documentos_recem_chegados():
             doc, vendas_com_nf_cache=vendas_com_nf_cache, empresa_id_fallback=eid_atual,
         )
         if venda_ja is not None:
-            try:
-                doc.venda_id = venda_ja.id
-                if not doc.empresa_id and venda_ja.empresa_id:
-                    doc.empresa_id = venda_ja.empresa_id
-                db.session.commit()
-                resultado_processamento['vinculos_novos'] += 1
-                current_app.logger.info(
-                    f"[recem-chegados-reconcile] Documento ID {doc.id} "
-                    f"(NF {doc.numero_nf}) marcado venda_id={venda_ja.id} "
-                    f"(já havia caminho na venda) — removido da fila."
-                )
-                continue
-            except Exception as exc:
-                db.session.rollback()
-                current_app.logger.warning(
-                    f"[recem-chegados-reconcile] Falha ao reconciliar doc ID {doc.id}: {exc}"
-                )
-                # Sem conseguir gravar venda_id, ainda assim não exibir na fila
-                # para não incentivar exclusão de arquivo já usado pela venda.
-                continue
+            doc.venda_id = venda_ja.id
+            if not doc.empresa_id and venda_ja.empresa_id:
+                doc.empresa_id = venda_ja.empresa_id
+            reconciliados_pendentes.append((doc.id, venda_ja.id, doc.numero_nf))
+            resultado_processamento['vinculos_novos'] += 1
+            # Não exibe na fila mesmo se o commit em lote falhar depois.
+            continue
         # ─────────────────────────────────────────────────────────────────────
 
         diag = _diagnosticar_vinculo_falhou(doc, vendas_com_nf_cache=vendas_com_nf_cache)
@@ -3002,17 +3061,21 @@ def _listar_documentos_recem_chegados():
                     path_rel = None
                     if venda_alvo:
                         path_rel = (
-                            (doc.caminho_arquivo or '').strip()
-                            or (doc.url_arquivo or '').strip()
+                            (doc.url_arquivo or '').strip()
+                            or (doc.caminho_arquivo or '').strip()
                         )
+                        is_boleto = (doc.tipo or '').upper() == 'BOLETO'
                         if path_rel:
                             for vv in _vendas_do_pedido(venda_alvo):
-                                if (doc.tipo or '').upper() == 'BOLETO':
-                                    vv.caminho_boleto = path_rel
-                                    if doc.data_vencimento:
-                                        vv.aplicar_vencimento_e_prazo(doc.data_vencimento)
+                                if is_boleto:
+                                    # NÃO sobrescreve boleto já vinculado (protege ícone ativo).
+                                    if not (vv.caminho_boleto or '').strip():
+                                        vv.caminho_boleto = path_rel
+                                        if doc.data_vencimento:
+                                            vv.aplicar_vencimento_e_prazo(doc.data_vencimento)
                                 else:
-                                    vv.caminho_nf = path_rel
+                                    if not (vv.caminho_nf or '').strip():
+                                        vv.caminho_nf = path_rel
                         _sincronizar_documentos_pendentes_apos_vinculo(
                             venda_alvo,
                             doc.tipo,
@@ -3045,6 +3108,23 @@ def _listar_documentos_recem_chegados():
             'etiqueta_pasta': doc.tipo or '',
             'diagnostico': diag
         })
+
+    if reconciliados_pendentes:
+        try:
+            db.session.commit()
+            for doc_id, venda_id, numero_nf in reconciliados_pendentes:
+                current_app.logger.info(
+                    f"[recem-chegados-reconcile] Documento ID {doc_id} "
+                    f"(NF {numero_nf}) marcado venda_id={venda_id} "
+                    f"(já havia caminho na venda) — removido da fila."
+                )
+        except Exception as exc:
+            db.session.rollback()
+            current_app.logger.warning(
+                f"[recem-chegados-reconcile] Falha no commit em lote "
+                f"({len(reconciliados_pendentes)} docs): {exc}"
+            )
+
     return documentos, resultado_processamento
 
 
