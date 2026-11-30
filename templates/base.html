@@ -2595,10 +2595,10 @@
     </script>
 
     {% if alertas_sistema %}
-    <!-- Container de Alertas do Sistema (Boletos, Radar, Logística) -->
-    <div id="alertas-sistema-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-3">
+    <!-- Container de Alertas do Sistema (Boletos, Radar, Logística) — agrupados no descanso, expandem no hover -->
+    <div id="alertas-sistema-container" class="group relative fixed bottom-5 right-5 z-50 flex flex-col space-y-[-52px] group-hover:space-y-3 transition-all duration-300 ease-out">
         {% for alerta in alertas_sistema %}
-        <div id="{{ alerta.id }}" class="hidden max-w-sm w-full bg-white dark:bg-gray-800 shadow-lg rounded-lg pointer-events-auto overflow-hidden transition-all duration-300 transform translate-y-2 opacity-0 border-l-4 {{ alerta.cor_border|default('border-red-500') }}">
+        <div id="{{ alerta.id }}" class="hidden relative max-w-sm w-full bg-white dark:bg-gray-800 shadow-lg rounded-lg pointer-events-auto overflow-hidden transition-all duration-300 ease-out transform translate-y-2 opacity-0 border-l-4 {{ alerta.cor_border|default('border-red-500') }} {% if loop.index0 == 0 %}z-30 scale-100{% elif loop.index0 == 1 %}z-20 scale-[0.985] group-hover:scale-100{% else %}z-10 scale-[0.97] group-hover:scale-100{% endif %}">
             <div class="p-4 flex items-start">
                 <div class="flex-1">
                     <p class="text-sm font-bold text-gray-900 dark:text-white">{{ alerta.titulo }}</p>
