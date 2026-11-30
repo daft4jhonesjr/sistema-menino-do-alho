@@ -33,5 +33,5 @@ rq
 pywebpush
 APScheduler==3.10.4
 icalendar==6.3.2
-sentry-sdk[flask]
+sentry-sdk[flask]>=2.18.0,<3
 weasyprint

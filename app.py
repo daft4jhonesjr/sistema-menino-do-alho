@@ -3140,15 +3140,22 @@ def _auto_vincular_documentos_pendentes_por_nf(user_id=None):
 app = Flask(__name__)
 app.config.from_object(Config)
 
-# Inicialização do Sentry para monitoramento de erros e performance
+# Inicialização do Sentry para monitoramento de erros e performance.
+# try/except defensivo: opções incompatíveis com a versão instalada do
+# sentry-sdk nunca devem impedir o boot do Gunicorn.
 import sentry_sdk
 sentry_dsn = os.getenv("SENTRY_DSN")
 if sentry_dsn:
-    sentry_sdk.init(
-        dsn=sentry_dsn,
-        traces_sample_rate=0.5,
-        send_default_pii=False,
-    )
+    try:
+        sentry_sdk.init(
+            dsn=sentry_dsn,
+            traces_sample_rate=0.5,
+        )
+    except Exception as _sentry_init_err:
+        logging.getLogger(__name__).warning(
+            "Sentry não inicializado (%s). App segue sem monitoramento.",
+            _sentry_init_err,
+        )
 app.config['UPLOAD_FOLDER'] = 'uploads'
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
 
