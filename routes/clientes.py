@@ -486,6 +486,172 @@ def _prazo_efetivo_venda(venda):
     return None
 
 
+@clientes_bp.route('/api/clientes/<int:cliente_id>/detalhes-ano', methods=['GET'])
+def detalhes_cliente_ano(cliente_id):
+    """Retorna dados de cadastro do cliente + compras agrupadas em pedidos
+    de um ano específico.
+
+    Usado pelo drawer de ficha do cliente na tela de vendas (Lazy Loading).
+
+    Query params:
+        ano (int, opcional): Ano a consultar. Se omitido, usa o ano ativo
+            da sessão ou o ano corrente.
+
+    Returns:
+        JSON com chaves ``ok``, ``cliente``, ``ano``, ``resumo``, ``compras``.
+    """
+    from flask import session as _session
+    from decimal import Decimal as _D
+
+    # ------------------------------------------------------------------ #
+    # 1. Determinar ano
+    # ------------------------------------------------------------------ #
+    ano_param = request.args.get('ano', type=int)
+    if not ano_param:
+        ano_param = _session.get('ano_ativo', datetime.now().year)
+    try:
+        ano = int(ano_param)
+        if ano < 2000 or ano > 2100:
+            raise ValueError
+    except (TypeError, ValueError):
+        ano = datetime.now().year
+
+    # ------------------------------------------------------------------ #
+    # 2. Validar cliente (tenant-safe)
+    # ------------------------------------------------------------------ #
+    cliente = query_tenant(Cliente).filter_by(id=cliente_id).first()
+    if not cliente:
+        return jsonify({'ok': False, 'erro': 'Cliente não encontrado.'}), 404
+
+    # ------------------------------------------------------------------ #
+    # 3. Buscar vendas do ano com Eager Loading (evita N+1)
+    # ------------------------------------------------------------------ #
+    ano_ini = date(ano, 1, 1)
+    ano_fim = date(ano, 12, 31)
+
+    vendas = (
+        query_tenant(Venda)
+        .options(joinedload(Venda.produto))
+        .filter(
+            Venda.cliente_id == cliente_id,
+            Venda.data_venda >= ano_ini,
+            Venda.data_venda <= ano_fim,
+        )
+        .order_by(Venda.data_venda.desc(), Venda.id.desc())
+        .all()
+    )
+
+    # ------------------------------------------------------------------ #
+    # 4. Agrupar em pedidos (mesma lógica da tela de vendas)
+    # ------------------------------------------------------------------ #
+    pedidos_dict = {}
+    for venda in vendas:
+        nf_norm = (venda.nf or '').strip()
+        chave = (str(venda.data_venda), nf_norm)
+
+        if chave not in pedidos_dict:
+            pedidos_dict[chave] = {
+                'id': venda.id,
+                'data_venda': venda.data_venda.strftime('%d/%m/%Y'),
+                'nf': venda.nf or '-',
+                'empresa_faturadora': venda.empresa_faturadora or '',
+                'situacao': venda.situacao or 'PENDENTE',
+                'forma_pagamento': venda.forma_pagamento or '',
+                'data_vencimento': (
+                    venda.data_vencimento.strftime('%d/%m/%Y')
+                    if venda.data_vencimento else None
+                ),
+                'tipo_operacao': (venda.tipo_operacao or 'VENDA').upper(),
+                'itens': [],
+                'total_valor': _D('0.00'),
+                'total_pago': _D('0.00'),
+            }
+
+        pedido = pedidos_dict[chave]
+        total_item = venda.calcular_total() or _D('0.00')
+        pago_item = _D(str(venda.valor_pago or 0))
+
+        pedido['itens'].append({
+            'produto': venda.produto.nome_produto if venda.produto else 'Produto',
+            'quantidade': venda.quantidade_venda,
+            'preco_unitario': float(venda.preco_venda or 0),
+            'total': float(total_item),
+        })
+        pedido['total_valor'] += total_item
+        pedido['total_pago'] += pago_item
+
+        # Situação dominante: PERDA > PENDENTE > PARCIAL > PAGO
+        _prioridade = {'PERDA': 4, 'PENDENTE': 3, 'PARCIAL': 2, 'PAGO': 1}
+        sit_nova = (venda.situacao or 'PENDENTE').upper()
+        sit_atual = pedido['situacao'].upper()
+        if _prioridade.get(sit_nova, 0) > _prioridade.get(sit_atual, 0):
+            pedido['situacao'] = sit_nova
+
+    # Serializar Decimals para float
+    compras = []
+    for pedido in pedidos_dict.values():
+        total_v = float(pedido['total_valor'])
+        total_p = float(pedido['total_pago'])
+        saldo = max(0.0, total_v - total_p)
+        compras.append({
+            'id': pedido['id'],
+            'data_venda': pedido['data_venda'],
+            'nf': pedido['nf'],
+            'empresa_faturadora': pedido['empresa_faturadora'],
+            'situacao': pedido['situacao'],
+            'forma_pagamento': pedido['forma_pagamento'],
+            'data_vencimento': pedido['data_vencimento'],
+            'tipo_operacao': pedido['tipo_operacao'],
+            'itens': pedido['itens'],
+            'total_valor': total_v,
+            'total_pago': total_p,
+            'saldo_devedor': saldo,
+        })
+
+    # ------------------------------------------------------------------ #
+    # 5. Resumo anual
+    # ------------------------------------------------------------------ #
+    total_comprado = sum(c['total_valor'] for c in compras)
+    total_pago_ano = sum(c['total_pago'] for c in compras)
+    total_pendente_ano = max(0.0, total_comprado - total_pago_ano)
+
+    # ------------------------------------------------------------------ #
+    # 6. Dados do cliente
+    # ------------------------------------------------------------------ #
+    cliente_data = {
+        'id': cliente.id,
+        'nome_cliente': cliente.nome_cliente or '',
+        'razao_social': cliente.razao_social or '',
+        'cnpj': cliente.cnpj or '',
+        'inscricao_estadual': cliente.inscricao_estadual or '',
+        'telefone': cliente.telefone or '',
+        'nome_contato': cliente.nome_contato or '',
+        'telefone_secundario': cliente.telefone_secundario or '',
+        'nome_contato_secundario': cliente.nome_contato_secundario or '',
+        'rua': cliente.rua or '',
+        'numero': cliente.numero or '',
+        'bairro': cliente.bairro or '',
+        'cidade': cliente.cidade or '',
+        'estado': cliente.estado or '',
+        'cep': cliente.cep or '',
+        'endereco': cliente.endereco or '',
+        'ativo': cliente.ativo,
+    }
+
+    return jsonify({
+        'ok': True,
+        'cliente': cliente_data,
+        'ano': ano,
+        'resumo': {
+            'total_comprado': total_comprado,
+            'total_pago': total_pago_ano,
+            'total_pendente': total_pendente_ano,
+            'num_pedidos': len(compras),
+        },
+        'compras': compras,
+    })
+
+
 @clientes_bp.route('/api/clientes/<int:cliente_id>/prazo-padrao', methods=['GET'])
 def prazo_padrao_cliente(cliente_id):
     """Infere o prazo (dias) mais comum nas vendas recentes do cliente.

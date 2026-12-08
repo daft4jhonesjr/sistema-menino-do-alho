@@ -9047,4 +9047,401 @@ async function executarExclusaoDocumentosMassa(ids) {
     }
 })();
 </script>
+
+{# ================================================================== #}
+{# DRAWER — Ficha do Cliente + Histórico Anual (Lazy Loading)          #}
+{# ================================================================== #}
+<div id="drawer-ficha-cliente-wrap"
+     class="fixed inset-0 z-[9999] hidden"
+     role="dialog"
+     aria-modal="true"
+     aria-label="Ficha do Cliente">
+    <div id="drawer-ficha-cliente-backdrop"
+         class="fixed inset-0 bg-black/60 z-[9998] opacity-0 transition-opacity duration-300 ease-out"></div>
+    <div id="drawer-ficha-cliente-panel"
+         class="fixed inset-y-0 right-0 z-[9999] w-full max-w-xl flex flex-col h-full bg-white dark:bg-gray-900 shadow-2xl border-l border-gray-200 dark:border-gray-700 transform transition-transform duration-300 ease-out translate-x-full"
+         onclick="event.stopPropagation()">
+
+        {# Cabeçalho fixo #}
+        <div id="drawer-ficha-cliente-header"
+             class="flex-shrink-0 flex items-center justify-between bg-emerald-700 text-white px-5 py-4"
+             style="padding-top: max(1rem, env(safe-area-inset-top));">
+            <div class="flex items-center gap-3 min-w-0">
+                <i data-lucide="user-circle-2" class="w-6 h-6 flex-shrink-0"></i>
+                <div class="min-w-0">
+                    <h3 id="drawer-ficha-cliente-nome"
+                        class="text-lg font-bold leading-tight truncate max-w-[260px]">—</h3>
+                    <span id="drawer-ficha-cliente-badge"
+                          class="inline-block mt-0.5 text-xs font-semibold bg-emerald-600/80 border border-emerald-500/60 rounded-full px-2 py-0.5 tracking-wide">
+                        Histórico —
+                    </span>
+                </div>
+            </div>
+            <button type="button"
+                    id="drawer-ficha-cliente-fechar"
+                    class="ml-3 w-10 h-10 flex-shrink-0 flex items-center justify-center rounded-full hover:bg-emerald-600 transition"
+                    title="Fechar (Esc)"
+                    aria-label="Fechar">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+
+        {# Conteúdo rolável #}
+        <div id="drawer-ficha-cliente-body"
+             class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 space-y-5">
+
+            {# Estado de carregamento #}
+            <div id="drawer-ficha-cliente-loading" class="hidden flex flex-col items-center justify-center py-16 gap-4">
+                <svg class="animate-spin w-10 h-10 text-emerald-600" fill="none" viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
+                </svg>
+                <p class="text-sm text-gray-500 dark:text-gray-400">Carregando informações do cliente…</p>
+            </div>
+
+            {# Estado de erro #}
+            <div id="drawer-ficha-cliente-erro" class="hidden rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-5 text-center">
+                <i data-lucide="alert-circle" class="w-8 h-8 text-red-500 mx-auto mb-2"></i>
+                <p id="drawer-ficha-cliente-erro-msg" class="text-sm text-red-600 dark:text-red-400"></p>
+            </div>
+
+            {# Dados de cadastro #}
+            <section id="drawer-ficha-cliente-cadastro" class="hidden">
+                <h4 class="text-xs font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400 mb-3 flex items-center gap-2">
+                    <i data-lucide="id-card" class="w-4 h-4"></i>Dados de Cadastro
+                </h4>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-sm">
+                    <div id="fc-razao" class="hidden">
+                        <p class="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Razão Social</p>
+                        <p id="fc-razao-val" class="font-medium text-gray-800 dark:text-gray-100"></p>
+                    </div>
+                    <div id="fc-cnpj" class="hidden">
+                        <p class="text-xs text-gray-400 dark:text-gray-500 mb-0.5">CNPJ / CPF</p>
+                        <p id="fc-cnpj-val" class="font-medium text-gray-800 dark:text-gray-100"></p>
+                    </div>
+                    <div id="fc-ie" class="hidden">
+                        <p class="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Insc. Estadual</p>
+                        <p id="fc-ie-val" class="font-medium text-gray-800 dark:text-gray-100"></p>
+                    </div>
+                    <div id="fc-tel1" class="hidden">
+                        <p class="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Telefone / WhatsApp</p>
+                        <p id="fc-tel1-val" class="font-medium text-gray-800 dark:text-gray-100"></p>
+                        <p id="fc-cont1-val" class="text-xs text-gray-500 dark:text-gray-400 mt-0.5"></p>
+                    </div>
+                    <div id="fc-tel2" class="hidden">
+                        <p class="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Telefone Secundário</p>
+                        <p id="fc-tel2-val" class="font-medium text-gray-800 dark:text-gray-100"></p>
+                        <p id="fc-cont2-val" class="text-xs text-gray-500 dark:text-gray-400 mt-0.5"></p>
+                    </div>
+                    <div id="fc-end" class="hidden sm:col-span-2">
+                        <p class="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Endereço</p>
+                        <p id="fc-end-val" class="font-medium text-gray-800 dark:text-gray-100"></p>
+                    </div>
+                    <div id="fc-cidade" class="hidden">
+                        <p class="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Cidade / UF</p>
+                        <p id="fc-cidade-val" class="font-medium text-gray-800 dark:text-gray-100"></p>
+                    </div>
+                    <div id="fc-cep" class="hidden">
+                        <p class="text-xs text-gray-400 dark:text-gray-500 mb-0.5">CEP</p>
+                        <p id="fc-cep-val" class="font-medium text-gray-800 dark:text-gray-100"></p>
+                    </div>
+                </div>
+            </section>
+
+            {# Cards de resumo #}
+            <section id="drawer-ficha-cliente-resumo" class="hidden">
+                <h4 class="text-xs font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400 mb-3 flex items-center gap-2">
+                    <i data-lucide="bar-chart-2" class="w-4 h-4"></i>Resumo do Ano
+                </h4>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div class="rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 p-3 text-center">
+                        <p class="text-[10px] font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400 mb-1">Total Comprado</p>
+                        <p id="fc-res-total" class="text-sm font-bold text-gray-900 dark:text-gray-100"></p>
+                    </div>
+                    <div class="rounded-xl bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 p-3 text-center">
+                        <p class="text-[10px] font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400 mb-1">Total Pago</p>
+                        <p id="fc-res-pago" class="text-sm font-bold text-gray-900 dark:text-gray-100"></p>
+                    </div>
+                    <div class="rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 p-3 text-center">
+                        <p class="text-[10px] font-bold uppercase tracking-wide text-amber-600 dark:text-amber-400 mb-1">Pendente</p>
+                        <p id="fc-res-pendente" class="text-sm font-bold text-gray-900 dark:text-gray-100"></p>
+                    </div>
+                    <div class="rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 p-3 text-center">
+                        <p class="text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Pedidos</p>
+                        <p id="fc-res-pedidos" class="text-sm font-bold text-gray-900 dark:text-gray-100"></p>
+                    </div>
+                </div>
+            </section>
+
+            {# Lista de compras #}
+            <section id="drawer-ficha-cliente-compras" class="hidden">
+                <h4 class="text-xs font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400 mb-3 flex items-center gap-2">
+                    <i data-lucide="shopping-bag" class="w-4 h-4"></i>Compras do Ano
+                </h4>
+                <div id="fc-compras-lista" class="space-y-3"></div>
+                <p id="fc-sem-compras" class="hidden text-sm text-center text-gray-400 dark:text-gray-500 italic py-6">
+                    Nenhuma compra encontrada neste ano.
+                </p>
+            </section>
+
+        </div>{# /body #}
+    </div>{# /panel #}
+</div>{# /wrap #}
+
+<script>
+(function () {
+    'use strict';
+
+    // ------------------------------------------------------------------ //
+    // Utilitários de formatação                                            //
+    // ------------------------------------------------------------------ //
+    function fmtBRL(valor) {
+        var n = parseFloat(valor) || 0;
+        return 'R$\u00a0' + n.toLocaleString('pt-BR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    }
+
+    function escHtml(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    // ------------------------------------------------------------------ //
+    // Referências DOM                                                      //
+    // ------------------------------------------------------------------ //
+    var wrap        = document.getElementById('drawer-ficha-cliente-wrap');
+    var backdrop    = document.getElementById('drawer-ficha-cliente-backdrop');
+    var panel       = document.getElementById('drawer-ficha-cliente-panel');
+    var btnFechar   = document.getElementById('drawer-ficha-cliente-fechar');
+    var elNome      = document.getElementById('drawer-ficha-cliente-nome');
+    var elBadge     = document.getElementById('drawer-ficha-cliente-badge');
+    var elLoading   = document.getElementById('drawer-ficha-cliente-loading');
+    var elErro      = document.getElementById('drawer-ficha-cliente-erro');
+    var elErroMsg   = document.getElementById('drawer-ficha-cliente-erro-msg');
+    var elCadastro  = document.getElementById('drawer-ficha-cliente-cadastro');
+    var elResumo    = document.getElementById('drawer-ficha-cliente-resumo');
+    var elCompras   = document.getElementById('drawer-ficha-cliente-compras');
+
+    // ------------------------------------------------------------------ //
+    // Abrir / Fechar                                                       //
+    // ------------------------------------------------------------------ //
+    function abrirDrawer() {
+        wrap.classList.remove('hidden');
+        requestAnimationFrame(function () {
+            backdrop.style.opacity = '1';
+            panel.style.transform = 'translateX(0)';
+        });
+        document.body.style.overflow = 'hidden';
+        // Re-inicializar ícones Lucide no painel
+        if (window.lucide && lucide.createIcons) {
+            lucide.createIcons({ nodes: [wrap] });
+        }
+    }
+
+    function fecharDrawer() {
+        backdrop.style.opacity = '0';
+        panel.style.transform = 'translateX(100%)';
+        setTimeout(function () {
+            wrap.classList.add('hidden');
+            document.body.style.overflow = '';
+        }, 300);
+    }
+
+    btnFechar.addEventListener('click', fecharDrawer);
+    backdrop.addEventListener('click', fecharDrawer);
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && !wrap.classList.contains('hidden')) fecharDrawer();
+    });
+
+    // ------------------------------------------------------------------ //
+    // Exibir estado de loading                                             //
+    // ------------------------------------------------------------------ //
+    function mostrarLoading(nome, ano) {
+        elNome.textContent = nome || '—';
+        elBadge.textContent = 'Histórico ' + ano;
+        elLoading.classList.remove('hidden');
+        elErro.classList.add('hidden');
+        elCadastro.classList.add('hidden');
+        elResumo.classList.add('hidden');
+        elCompras.classList.add('hidden');
+        // Reset scroll
+        document.getElementById('drawer-ficha-cliente-body').scrollTop = 0;
+    }
+
+    // ------------------------------------------------------------------ //
+    // Preencher dados                                                      //
+    // ------------------------------------------------------------------ //
+    function preencher(data) {
+        var c = data.cliente;
+        var r = data.resumo;
+
+        // Cabeçalho
+        elNome.textContent = c.nome_cliente || '—';
+        elBadge.textContent = 'Histórico ' + data.ano;
+
+        // Ocultar loading
+        elLoading.classList.add('hidden');
+
+        // Cadastro
+        function setField(fieldId, valId, valor) {
+            var el = document.getElementById(fieldId);
+            var elv = document.getElementById(valId);
+            if (valor && valor.toString().trim()) {
+                elv.textContent = valor;
+                el.classList.remove('hidden');
+            } else {
+                el.classList.add('hidden');
+            }
+        }
+
+        setField('fc-razao',  'fc-razao-val',  c.razao_social);
+        setField('fc-cnpj',   'fc-cnpj-val',   c.cnpj);
+        setField('fc-ie',     'fc-ie-val',      c.inscricao_estadual);
+
+        if (c.telefone) {
+            document.getElementById('fc-tel1-val').textContent  = c.telefone;
+            document.getElementById('fc-cont1-val').textContent = c.nome_contato || '';
+            document.getElementById('fc-tel1').classList.remove('hidden');
+        } else {
+            document.getElementById('fc-tel1').classList.add('hidden');
+        }
+        if (c.telefone_secundario) {
+            document.getElementById('fc-tel2-val').textContent  = c.telefone_secundario;
+            document.getElementById('fc-cont2-val').textContent = c.nome_contato_secundario || '';
+            document.getElementById('fc-tel2').classList.remove('hidden');
+        } else {
+            document.getElementById('fc-tel2').classList.add('hidden');
+        }
+
+        // Endereço completo
+        var partes = [];
+        if (c.rua)    { partes.push(c.rua + (c.numero ? ', ' + c.numero : '')); }
+        if (c.bairro) { partes.push(c.bairro); }
+        var endStr = partes.join(' — ') || c.endereco || '';
+        setField('fc-end', 'fc-end-val', endStr);
+
+        var cidadeStr = [c.cidade, c.estado].filter(Boolean).join(' / ');
+        setField('fc-cidade', 'fc-cidade-val', cidadeStr);
+        setField('fc-cep',    'fc-cep-val',    c.cep);
+
+        elCadastro.classList.remove('hidden');
+
+        // Resumo
+        document.getElementById('fc-res-total').textContent    = fmtBRL(r.total_comprado);
+        document.getElementById('fc-res-pago').textContent     = fmtBRL(r.total_pago);
+        document.getElementById('fc-res-pendente').textContent = fmtBRL(r.total_pendente);
+        document.getElementById('fc-res-pedidos').textContent  = r.num_pedidos;
+        elResumo.classList.remove('hidden');
+
+        // Compras
+        var lista = document.getElementById('fc-compras-lista');
+        var semCompras = document.getElementById('fc-sem-compras');
+        lista.innerHTML = '';
+
+        if (!data.compras || data.compras.length === 0) {
+            semCompras.classList.remove('hidden');
+        } else {
+            semCompras.classList.add('hidden');
+            var BADGE_COR = {
+                'PAGO':     'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700',
+                'PENDENTE': 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-700',
+                'PARCIAL':  'bg-orange-100 dark:bg-orange-900/40 text-orange-800 dark:text-orange-300 border border-orange-200 dark:border-orange-700',
+                'PERDA':    'bg-red-100 dark:bg-red-900/40 text-red-800 dark:text-red-300 border border-red-200 dark:border-red-700',
+            };
+
+            data.compras.forEach(function (pedido) {
+                var sit = (pedido.situacao || 'PENDENTE').toUpperCase();
+                var badgeCls = BADGE_COR[sit] || BADGE_COR['PENDENTE'];
+                var ehPerda  = pedido.tipo_operacao === 'PERDA';
+
+                // Itens HTML
+                var itensHtml = '';
+                (pedido.itens || []).forEach(function (item) {
+                    itensHtml += '<tr class="text-xs">'
+                        + '<td class="py-1 pr-3 text-gray-700 dark:text-gray-300">' + escHtml(item.produto) + '</td>'
+                        + '<td class="py-1 pr-3 text-right text-gray-600 dark:text-gray-400">' + escHtml(item.quantidade) + '</td>'
+                        + '<td class="py-1 text-right text-gray-600 dark:text-gray-400">' + fmtBRL(item.total) + '</td>'
+                        + '</tr>';
+                });
+
+                var vencHtml = pedido.data_vencimento
+                    ? '<span class="text-gray-500 dark:text-gray-400">Venc.: ' + escHtml(pedido.data_vencimento) + '</span>'
+                    : '';
+
+                var saldoHtml = '';
+                if (!ehPerda && pedido.saldo_devedor > 0.01) {
+                    saldoHtml = '<span class="text-orange-600 dark:text-orange-400 font-semibold">Saldo: ' + fmtBRL(pedido.saldo_devedor) + '</span>';
+                }
+
+                var html = '<div class="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm">'
+                    + '<div class="flex items-start justify-between gap-2 mb-2">'
+                    +   '<div class="flex items-center gap-2 flex-wrap min-w-0">'
+                    +     '<span class="text-sm font-semibold text-gray-800 dark:text-gray-100">' + escHtml(pedido.data_venda) + '</span>'
+                    +     (pedido.nf && pedido.nf !== '-' ? '<span class="text-xs text-gray-500 dark:text-gray-400">NF&nbsp;' + escHtml(pedido.nf) + '</span>' : '')
+                    +     (pedido.empresa_faturadora ? '<span class="text-xs text-gray-400 dark:text-gray-500 truncate max-w-[100px]">' + escHtml(pedido.empresa_faturadora) + '</span>' : '')
+                    +   '</div>'
+                    +   '<span class="flex-shrink-0 text-[10px] font-bold uppercase rounded-full px-2 py-0.5 ' + badgeCls + '">'
+                    +     (ehPerda ? '📉&nbsp;PERDA' : sit)
+                    +   '</span>'
+                    + '</div>'
+                    + (itensHtml ? '<table class="w-full mb-2"><thead class="text-[10px] text-gray-400 dark:text-gray-500 uppercase"><tr><th class="text-left pr-3 pb-1">Produto</th><th class="text-right pr-3 pb-1">Qtd</th><th class="text-right pb-1">Total</th></tr></thead><tbody>' + itensHtml + '</tbody></table>' : '')
+                    + '<div class="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-gray-100 dark:border-gray-700 mt-1">'
+                    +   '<div class="flex items-center gap-3 flex-wrap text-xs">'
+                    +     (pedido.forma_pagamento ? '<span class="text-gray-500 dark:text-gray-400">' + escHtml(pedido.forma_pagamento) + '</span>' : '')
+                    +     vencHtml
+                    +     saldoHtml
+                    +   '</div>'
+                    +   '<span class="text-sm font-bold text-gray-900 dark:text-gray-100">' + (ehPerda ? '—' : fmtBRL(pedido.total_valor)) + '</span>'
+                    + '</div>'
+                    + '</div>';
+
+                lista.insertAdjacentHTML('beforeend', html);
+            });
+        }
+        elCompras.classList.remove('hidden');
+    }
+
+    // ------------------------------------------------------------------ //
+    // Função pública                                                       //
+    // ------------------------------------------------------------------ //
+    window.abrirDetalhesClienteAno = function (clienteId, ano) {
+        if (!clienteId) return;
+
+        // Abre imediatamente com skeleton
+        mostrarLoading('…', ano);
+        abrirDrawer();
+
+        fetch('/api/clientes/' + clienteId + '/detalhes-ano?ano=' + ano, {
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            credentials: 'same-origin',
+        })
+        .then(function (resp) {
+            if (!resp.ok) {
+                return resp.json().then(function (j) {
+                    throw new Error(j.erro || 'Erro ' + resp.status);
+                });
+            }
+            return resp.json();
+        })
+        .then(function (data) {
+            if (!data.ok) throw new Error(data.erro || 'Resposta inválida.');
+            preencher(data);
+            // Re-inicializar ícones Lucide após injeção dinâmica
+            if (window.lucide && lucide.createIcons) {
+                lucide.createIcons({ nodes: [wrap] });
+            }
+        })
+        .catch(function (err) {
+            elLoading.classList.add('hidden');
+            elErroMsg.textContent = err.message || 'Não foi possível carregar os dados do cliente.';
+            elErro.classList.remove('hidden');
+            if (window.lucide && lucide.createIcons) {
+                lucide.createIcons({ nodes: [wrap] });
+            }
+        });
+    };
+})();
+</script>
 {% endblock %}
