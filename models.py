@@ -609,7 +609,8 @@ class Venda(db.Model):
     preco_venda = db.Column(db.Numeric(10, 2), nullable=False)
     quantidade_venda = db.Column(db.Integer, nullable=False)
     data_venda = db.Column(db.Date, default=date.today, nullable=False, index=True)  # Índice para filtros e ordenação por data
-    empresa_faturadora = db.Column(db.String(20), nullable=False, index=True)
+    # Alinhado a Fornecedor.nome (String(100)) — novos cadastros não cabem em 20.
+    empresa_faturadora = db.Column(db.String(100), nullable=False, index=True)
     situacao = db.Column(db.String(20), nullable=False, default='PENDENTE', index=True)
     valor_pago = db.Column(db.Numeric(10, 2), default=Decimal('0.00'))  # Valor já pago (para abatimento parcial)
     status_entrega = db.Column(db.String(50), default='PENDENTE', index=True)

@@ -73,7 +73,7 @@ def _get_client_ip():
 # em runtime (sem reaproveitar o objeto em múltiplos processos/workers).
 limiter = Limiter(
     key_func=_get_client_ip,
-    default_limits=['200 per day', '50 per hour'],
+    default_limits=['200 per day', '100 per hour'],
 )
 
 

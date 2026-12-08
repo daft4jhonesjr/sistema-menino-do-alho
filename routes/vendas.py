@@ -1038,6 +1038,32 @@ def _parse_nf_vendas(raw):
     return '0'
 
 
+def _validar_empresa_faturadora(empresa_raw):
+    """Aceita NENHUM ou qualquer fornecedor cadastrado do tenant atual.
+
+    Retorna ``(nome_normalizado, None)`` em sucesso ou
+    ``(None, mensagem_erro)`` se inválida. Não usa whitelist fixa
+    (DESTAK/PATY/…) para não bloquear novos cadastros.
+    """
+    empresa = (empresa_raw or '').strip()
+    if not empresa:
+        return None, 'Empresa faturadora é obrigatória.'
+    if empresa.upper() == 'NENHUM':
+        return 'NENHUM', None
+    fornecedor = (
+        Fornecedor.query
+        .filter(Fornecedor.empresa_id == empresa_id_atual())
+        .filter(func.upper(Fornecedor.nome) == empresa.upper())
+        .first()
+    )
+    if not fornecedor:
+        return None, (
+            f'Empresa faturadora "{empresa}" não está cadastrada. '
+            'Cadastre o fornecedor antes de usar na venda.'
+        )
+    return fornecedor.nome, None
+
+
 def _parse_prazo_dias(raw):
     """Converte prazo em dias. Vazio → None. Aceita 0 (à vista)."""
     if raw is None:
@@ -2918,7 +2944,13 @@ def nova_venda():
 
         cliente_id_raw = request.form.get('cliente_id')
         data_venda_raw = request.form.get('data_venda')
-        empresa_faturadora = request.form.get('empresa_faturadora', 'PATY')
+        empresa_faturadora_raw = request.form.get('empresa_faturadora', '')
+        empresa_faturadora, err_empresa = _validar_empresa_faturadora(empresa_faturadora_raw)
+        if err_empresa:
+            if _is_ajax():
+                return jsonify(ok=False, success=False, mensagem=err_empresa, error=err_empresa), 400
+            flash(err_empresa, 'error')
+            return _render_form()
         situacao = request.form.get('situacao', 'PENDENTE')
         try:
             cliente_id = int(cliente_id_raw) if cliente_id_raw else None
@@ -3124,19 +3156,22 @@ def processar_carrinho():
                 return jsonify(ok=False, mensagem=f'Dados inválidos em um item: {e}'), 400
 
             if quantidade_venda < 1:
-                return jsonify(ok=False, mensagem='Quantidade deve ser maior que zero.'), 400
+                return jsonify(ok=False, success=False, mensagem='Quantidade deve ser maior que zero.', error='Quantidade deve ser maior que zero.'), 400
             if tipo_operacao not in ('VENDA', 'PERDA'):
                 tipo_operacao = 'VENDA'
-            if not empresa_faturadora or empresa_faturadora not in ('DESTAK', 'PATY', 'NENHUM', 'ARMAZEM LACERDA', 'SERVE BEM'):
-                return jsonify(ok=False, mensagem='Empresa faturadora inválida.'), 400
+            empresa_faturadora, err_empresa = _validar_empresa_faturadora(empresa_faturadora)
+            if err_empresa:
+                return jsonify(ok=False, success=False, mensagem=err_empresa, error=err_empresa), 400
 
             produto = query_tenant(Produto).filter_by(id=produto_id).first()
             if not produto:
-                return jsonify(ok=False, mensagem=f'Produto ID {produto_id} não encontrado.'), 400
+                msg = f'Produto ID {produto_id} não encontrado.'
+                return jsonify(ok=False, success=False, mensagem=msg, error=msg), 400
 
             cliente = query_tenant(Cliente).filter_by(id=cliente_id).first()
             if not cliente:
-                return jsonify(ok=False, mensagem=f'Cliente ID {cliente_id} não encontrado.'), 400
+                msg = f'Cliente ID {cliente_id} não encontrado.'
+                return jsonify(ok=False, success=False, mensagem=msg, error=msg), 400
             cliente_avulso_raw = (obj.get('cliente_avulso') or '').strip()
             cliente_avulso = cliente_avulso_raw if 'DESCONHECIDO' in str(cliente.nome_cliente or '').upper() else None
             if (tipo_operacao == 'PERDA'):
@@ -3160,7 +3195,8 @@ def processar_carrinho():
             try:
                 alocacoes = alocar_baixa_fifo(produto, quantidade_venda)
             except ValueError as e_fifo:
-                return jsonify(ok=False, mensagem=str(e_fifo)), 400
+                msg = str(e_fifo)
+                return jsonify(ok=False, success=False, mensagem=msg, error=msg), 400
 
             for lote, qtd_lote in alocacoes:
                 venda = Venda(
@@ -3185,18 +3221,20 @@ def processar_carrinho():
 
         db.session.commit()
         limpar_cache_dashboard()
-        return jsonify(ok=True, mensagem=f'{processados} venda(s) registrada(s) com sucesso.', processados=processados)
+        msg_ok = f'{processados} venda(s) registrada(s) com sucesso.'
+        return jsonify(ok=True, success=True, mensagem=msg_ok, processados=processados)
     except ValueError as e:
         db.session.rollback()
-        return jsonify(ok=False, mensagem=str(e)), 400
+        msg = str(e)
+        return jsonify(ok=False, success=False, mensagem=msg, error=msg), 400
     except Exception as e:
         db.session.rollback()
         return erro_json(
             e,
-            'Falha ao adicionar item à venda.',
-            extras={'ok': False},
+            'Falha ao processar o carrinho de vendas.',
+            extras={'ok': False, 'success': False, 'error': 'Falha ao processar o carrinho de vendas.'},
             chave_mensagem='mensagem',
-            contexto='venda_adicionar_item_pre',
+            contexto='processar_carrinho',
         )
 
 
@@ -3571,7 +3609,12 @@ def editar_venda(id):
             data_venda_raw = _clean_nullable_text(request.form.get('data_venda'))
             cliente_id_novo = cliente_id if cliente_id else venda.cliente_id
             nf_nova = _clean_nullable_text(request.form.get('nf'))
-            empresa_nova = _clean_nullable_text(request.form.get('empresa_faturadora')) or (venda.empresa_faturadora or 'PATY')
+            empresa_raw_edit = _clean_nullable_text(request.form.get('empresa_faturadora')) or (venda.empresa_faturadora or '')
+            empresa_nova, err_empresa_edit = _validar_empresa_faturadora(empresa_raw_edit)
+            if err_empresa_edit:
+                db.session.rollback()
+                flash(err_empresa_edit, 'error')
+                return redirect(url_for('vendas.listar_vendas'))
             situacao_nova = _clean_nullable_text(request.form.get('situacao')) or (venda.situacao or 'PENDENTE')
             fp = _clean_nullable_text(request.form.get('forma_pagamento'))
             forma_pagamento_nova = fp
@@ -5008,9 +5051,12 @@ def importar_vendas():
                             vendas_ignoradas += 1
                             continue
                         empresa_raw = row.get('empresa', row.get('empresa_faturadora', ''))
-                        empresa_val = _strip_quotes(empresa_raw).upper().strip() if empresa_raw else ''
-                        if empresa_val not in ('PATY', 'DESTAK', 'NENHUM'):
-                            empresa_val = 'DESTAK'
+                        empresa_val_raw = _strip_quotes(empresa_raw).strip() if empresa_raw else ''
+                        empresa_val, err_emp = _validar_empresa_faturadora(empresa_val_raw or 'NENHUM')
+                        if err_emp:
+                            # Import legado: se o nome não bate com cadastro, grava NENHUM
+                            # em vez de forçar DESTAK (bloqueava fornecedores novos).
+                            empresa_val = 'NENHUM'
 
                         situacao_crua = str(row.get('situacao', row.get('situação', row.get('status', 'PENDENTE')))).strip().upper()
                         situacao_crua = _strip_quotes(situacao_crua) if situacao_crua else ''

@@ -243,6 +243,15 @@ document.addEventListener('DOMContentLoaded', function() {
         {% endfor %}
     ];
 
+    function acharFornecedorPorNome(nomes, valor) {
+        const alvo = String(valor || '').trim().toUpperCase();
+        if (!alvo) return null;
+        for (let i = 0; i < nomes.length; i++) {
+            if (String(nomes[i] || '').trim().toUpperCase() === alvo) return nomes[i];
+        }
+        return null;
+    }
+
     function atualizarEmpresasPorProduto() {
         if (!produtoSelect || !empresaSelect) return;
 
@@ -251,6 +260,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const valorAtual = empresaSelect.value;
         const nomes = (FORNECEDORES_CADASTRADOS || []).slice();
 
+        // Preferência suave (não bloqueia fornecedores novos cadastrados).
         let preferidas = [];
         if (textoProduto.includes('ALHO')) {
             preferidas = ['DESTAK', 'PATY'];
@@ -272,13 +282,19 @@ document.addEventListener('DOMContentLoaded', function() {
         optNenhum.textContent = 'NENHUM';
         empresaSelect.appendChild(optNenhum);
 
-        if (valorAtual && (nomes.indexOf(valorAtual) !== -1 || valorAtual === 'NENHUM')) {
-            empresaSelect.value = valorAtual;
+        const mantido = acharFornecedorPorNome(nomes, valorAtual);
+        if (mantido) {
+            empresaSelect.value = mantido;
+            return;
+        }
+        if (String(valorAtual || '').trim().toUpperCase() === 'NENHUM') {
+            empresaSelect.value = 'NENHUM';
             return;
         }
         for (let i = 0; i < preferidas.length; i++) {
-            if (nomes.indexOf(preferidas[i]) !== -1) {
-                empresaSelect.value = preferidas[i];
+            const pref = acharFornecedorPorNome(nomes, preferidas[i]);
+            if (pref) {
+                empresaSelect.value = pref;
                 return;
             }
         }

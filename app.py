@@ -5683,6 +5683,17 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
             _adicionar_coluna_se_ausente('itens_orcamento', 'data_vencimento', 'DATE')
         except (OperationalError, Exception):
             db.session.rollback()
+        # Migração: empresa_faturadora VARCHAR(20) → VARCHAR(100) para caber
+        # qualquer Fornecedor.nome (ex.: nomes longos além de DESTAK/PATY).
+        try:
+            _uri_emp_fat = app.config.get('SQLALCHEMY_DATABASE_URI', '')
+            if _uri_emp_fat.startswith('postgres'):
+                db.session.execute(text(
+                    'ALTER TABLE vendas ALTER COLUMN empresa_faturadora TYPE VARCHAR(100)'
+                ))
+                db.session.commit()
+        except (OperationalError, ProgrammingError, Exception):
+            db.session.rollback()
         # Migração: índices para campos filtráveis (performance em 10k+ registros)
         for idx_sql in [
             'CREATE INDEX IF NOT EXISTS ix_clientes_cnpj ON clientes(cnpj)',

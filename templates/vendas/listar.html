@@ -1121,10 +1121,6 @@
                         {% set empresa_coluna_ativa = request.args.get('filtro_empresa') and request.args.get('filtro_empresa') != 'TODAS' %}
                         {% set url_empresa_todas = request.args.to_dict(flat=True) %}
                         {% set _ = url_empresa_todas.update({'filtro_empresa': 'TODAS'}) %}
-                        {% set url_empresa_destak = request.args.to_dict(flat=True) %}
-                        {% set _ = url_empresa_destak.update({'filtro_empresa': 'DESTAK'}) %}
-                        {% set url_empresa_paty = request.args.to_dict(flat=True) %}
-                        {% set _ = url_empresa_paty.update({'filtro_empresa': 'PATY'}) %}
                         {% set url_empresa_nenhum = request.args.to_dict(flat=True) %}
                         {% set _ = url_empresa_nenhum.update({'filtro_empresa': 'NENHUM'}) %}
                         <th class="relative px-6 py-3 text-left text-xs font-medium uppercase tracking-wider whitespace-nowrap {{ 'text-emerald-600 dark:text-emerald-400 font-bold' if empresa_coluna_ativa else 'text-gray-500 dark:text-gray-400' }}">
@@ -1135,16 +1131,17 @@
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                                     </svg>
                                 </summary>
-                                <div class="absolute left-0 top-full z-30 mt-2 w-56 overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg normal-case">
+                                <div class="absolute left-0 top-full z-30 mt-2 w-56 max-h-72 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg normal-case">
                                     <a href="{{ url_for('vendas.listar_vendas', **url_empresa_todas) }}" class="block px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition {{ 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 font-medium' if not empresa_coluna_ativa else '' }}">
                                         Todas
                                     </a>
-                                    <a href="{{ url_for('vendas.listar_vendas', **url_empresa_destak) }}" class="block px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition {{ 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 font-medium' if request.args.get('filtro_empresa') == 'DESTAK' else '' }}">
-                                        DESTAK
+                                    {% for f in fornecedores or [] %}
+                                    {% set url_empresa_f = request.args.to_dict(flat=True) %}
+                                    {% set _ = url_empresa_f.update({'filtro_empresa': f.nome}) %}
+                                    <a href="{{ url_for('vendas.listar_vendas', **url_empresa_f) }}" class="block px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition {{ 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 font-medium' if request.args.get('filtro_empresa') == f.nome else '' }}">
+                                        {{ f.nome }}
                                     </a>
-                                    <a href="{{ url_for('vendas.listar_vendas', **url_empresa_paty) }}" class="block px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition {{ 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 font-medium' if request.args.get('filtro_empresa') == 'PATY' else '' }}">
-                                        PATY
-                                    </a>
+                                    {% endfor %}
                                     <a href="{{ url_for('vendas.listar_vendas', **url_empresa_nenhum) }}" class="block px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition {{ 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 font-medium' if request.args.get('filtro_empresa') == 'NENHUM' else '' }}">
                                         NENHUM
                                     </a>
@@ -2936,6 +2933,33 @@ document.addEventListener('DOMContentLoaded', function() {
         erroDiv.classList.remove('hidden');
     }
 
+    /** Alerta visível (SweetAlert2 / toast) — evita falha silenciosa. */
+    function alertarUsuario(msg, tipo) {
+        var texto = String(msg || 'Ocorreu um erro inesperado.').trim();
+        var nivel = tipo || 'error';
+        if (typeof Swal !== 'undefined') {
+            Swal.fire({
+                icon: nivel === 'warning' ? 'warning' : (nivel === 'success' ? 'success' : 'error'),
+                title: nivel === 'warning' ? 'Atenção' : (nivel === 'success' ? 'Sucesso' : 'Erro'),
+                text: texto,
+                background: '#1e293b',
+                color: '#f8fafc',
+                confirmButtonColor: '#10b981',
+                confirmButtonText: 'Entendi'
+            });
+        } else if (typeof showToast === 'function') {
+            showToast(texto, nivel === 'success' ? 'success' : (nivel === 'warning' ? 'warning' : 'error'));
+        } else {
+            showErro(texto);
+            try { alert(texto); } catch (eAlert) {}
+        }
+    }
+
+    function mensagemErroApi(payload, fallback) {
+        if (!payload || typeof payload !== 'object') return fallback || 'Erro ao processar a solicitação.';
+        return payload.error || payload.mensagem || payload.message || payload.erro || fallback || 'Erro ao processar a solicitação.';
+    }
+
     // Fonte única: fornecedores cadastrados no banco (Jinja). Evita lista estática
     // DESTAK/PATY/... que sobrescrevia o <select> e escondia novos cadastros.
     var FORNECEDORES_CADASTRADOS = [
@@ -2943,6 +2967,15 @@ document.addEventListener('DOMContentLoaded', function() {
         {{ f.nome|tojson }}{% if not loop.last %},{% endif %}
         {% endfor %}
     ];
+
+    function acharFornecedorPorNome(nomes, valor) {
+        var alvo = String(valor || '').trim().toUpperCase();
+        if (!alvo) return null;
+        for (var i = 0; i < nomes.length; i++) {
+            if (String(nomes[i] || '').trim().toUpperCase() === alvo) return nomes[i];
+        }
+        return null;
+    }
 
     function aplicarEmpresaPorProduto() {
         if (!produtoSelect || !empresaSelect) return;
@@ -2955,6 +2988,7 @@ document.addEventListener('DOMContentLoaded', function() {
         var nomes = (FORNECEDORES_CADASTRADOS || []).slice();
 
         // Preferência suave por tipo de produto (só auto-seleciona se existir no cadastro).
+        // Não bloqueia fornecedores novos: a lista vem 100% do banco.
         var preferidas = [];
         if (textoProduto.indexOf('ALHO') !== -1) {
             preferidas = ['DESTAK', 'PATY'];
@@ -2976,13 +3010,19 @@ document.addEventListener('DOMContentLoaded', function() {
         optNenhum.textContent = 'NENHUM';
         empresaSelect.appendChild(optNenhum);
 
-        if (valorAtual && (nomes.indexOf(valorAtual) !== -1 || valorAtual === 'NENHUM')) {
-            empresaSelect.value = valorAtual;
+        var mantido = acharFornecedorPorNome(nomes, valorAtual);
+        if (mantido) {
+            empresaSelect.value = mantido;
+            return;
+        }
+        if (String(valorAtual || '').trim().toUpperCase() === 'NENHUM') {
+            empresaSelect.value = 'NENHUM';
             return;
         }
         for (var i = 0; i < preferidas.length; i++) {
-            if (nomes.indexOf(preferidas[i]) !== -1) {
-                empresaSelect.value = preferidas[i];
+            var pref = acharFornecedorPorNome(nomes, preferidas[i]);
+            if (pref) {
+                empresaSelect.value = pref;
                 return;
             }
         }
@@ -3565,20 +3605,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function avisoCamposObrigatorios() {
-        var msg = 'Preencha os campos obrigatórios destacados em vermelho.';
-        if (typeof showToast === 'function') {
-            showToast(msg, 'warning');
-        } else if (typeof Swal !== 'undefined') {
-            Swal.fire({
-                icon: 'warning',
-                title: msg,
-                background: '#1e293b',
-                color: '#f8fafc',
-                confirmButtonColor: '#10b981'
-            });
-        } else {
-            showErro(msg);
-        }
+        alertarUsuario('Preencha os campos obrigatórios destacados em vermelho.', 'warning');
     }
 
     function validarCamposObrigatoriosVisuais() {
@@ -3642,38 +3669,46 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function adicionarItemAoCarrinho() {
-        hideErro();
-        if (!validarCamposObrigatoriosVisuais()) {
-            avisoCamposObrigatorios();
-            return;
-        }
-
-        var qtd = parseInt(quantidadeInput && quantidadeInput.value ? quantidadeInput.value : '0', 10);
-        var estoque = estoqueDisponivelProdutoSelecionado();
-        var pid = produtoSelect && produtoSelect.value ? produtoSelect.value.trim() : '';
-        var qtdNoCarrinho = quantidadeJaNoCarrinho(pid);
-        var disponivel = Math.max(0, estoque - qtdNoCarrinho);
-
-        if (qtd > disponivel) {
-            marcarCampoErro(quantidadeInput);
-            alertaEstoqueInsuficiente(disponivel);
-            if (estoqueInfo) {
-                estoqueInfo.textContent = 'Est. insuficiente! Disp.: ' + disponivel;
-                estoqueInfo.className = 'mt-0.5 text-xs text-red-600 dark:text-red-400 font-semibold';
+        try {
+            hideErro();
+            if (!validarCamposObrigatoriosVisuais()) {
+                avisoCamposObrigatorios();
+                return;
             }
-            return;
-        }
 
-        var it = buildItemFromForm();
-        if (!it) {
-            validarCamposObrigatoriosVisuais();
-            avisoCamposObrigatorios();
-            return;
+            var qtd = parseInt(quantidadeInput && quantidadeInput.value ? quantidadeInput.value : '0', 10);
+            var estoque = estoqueDisponivelProdutoSelecionado();
+            var pid = produtoSelect && produtoSelect.value ? produtoSelect.value.trim() : '';
+            var qtdNoCarrinho = quantidadeJaNoCarrinho(pid);
+            var disponivel = Math.max(0, estoque - qtdNoCarrinho);
+
+            if (qtd > disponivel) {
+                marcarCampoErro(quantidadeInput);
+                alertaEstoqueInsuficiente(disponivel);
+                if (estoqueInfo) {
+                    estoqueInfo.textContent = 'Est. insuficiente! Disp.: ' + disponivel;
+                    estoqueInfo.className = 'mt-0.5 text-xs text-red-600 dark:text-red-400 font-semibold';
+                }
+                return;
+            }
+
+            var it = buildItemFromForm();
+            if (!it) {
+                validarCamposObrigatoriosVisuais();
+                avisoCamposObrigatorios();
+                return;
+            }
+            limparErrosCamposObrigatorios();
+            carrinho.push(it);
+            resetFormParaProximoItem();
+            renderCart();
+        } catch (errAdd) {
+            console.error('Erro ao adicionar item ao carrinho:', errAdd);
+            alertarUsuario(
+                (errAdd && errAdd.message) ? errAdd.message : 'Não foi possível adicionar o item ao carrinho.',
+                'error'
+            );
         }
-        limparErrosCamposObrigatorios();
-        carrinho.push(it);
-        resetFormParaProximoItem();
-        renderCart();
     }
 
     // Remove destaque de erro assim que o usuário preenche o campo
@@ -3728,47 +3763,73 @@ document.addEventListener('DOMContentLoaded', function() {
 
     if (btnFinalizar) {
         btnFinalizar.addEventListener('click', function() {
-            if (carrinho.length === 0) {
-                showErro('Carrinho vazio. Adicione itens antes de finalizar.');
-                return;
-            }
-            hideErro();
-            btnFinalizar.disabled = true;
-            var payload = { itens: itensParaBackend() };
-            fetch(processarUrl, {
-                method: 'POST',
-                headers: Object.assign({ 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, window.getCsrfHeaders ? window.getCsrfHeaders() : {}),
-                body: JSON.stringify(payload)
-            })
-                .then(function(r) { return r.json().then(function(j) { return { status: r.status, json: j }; }); })
-                .then(function(x) {
-                    if (x.json.ok) {
-                        carrinho = [];
-                        renderCart();
-                        var msgSucesso = x.json.mensagem || 'Vendas registradas com sucesso.';
-                        if (typeof Swal !== 'undefined') {
-                            Swal.fire({
-                                title: 'Sucesso!',
-                                text: msgSucesso,
-                                icon: 'success',
-                                confirmButtonColor: '#059669',
-                                confirmButtonText: 'OK'
-                            }).then(function() {
-                                window.location.reload();
-                            });
-                        } else {
-                            alert(msgSucesso);
-                            window.location.reload();
-                        }
-                        return;
-                    }
-                    showErro(x.json.mensagem || 'Erro ao processar carrinho.');
-                    btnFinalizar.disabled = false;
+            try {
+                if (carrinho.length === 0) {
+                    alertarUsuario('Carrinho vazio. Adicione itens antes de finalizar.', 'warning');
+                    return;
+                }
+                hideErro();
+                btnFinalizar.disabled = true;
+                var payload = { itens: itensParaBackend() };
+                fetch(processarUrl, {
+                    method: 'POST',
+                    headers: Object.assign({ 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, window.getCsrfHeaders ? window.getCsrfHeaders() : {}),
+                    body: JSON.stringify(payload)
                 })
-                .catch(function() {
-                    showErro('Erro ao processar carrinho. Tente novamente.');
-                    btnFinalizar.disabled = false;
-                });
+                    .then(function(r) {
+                        return r.text().then(function(txt) {
+                            var j = null;
+                            try { j = txt ? JSON.parse(txt) : null; } catch (eParse) { j = null; }
+                            return { okHttp: r.ok, status: r.status, json: j, raw: txt };
+                        });
+                    })
+                    .then(function(x) {
+                        var sucesso = !!(x.json && (x.json.ok === true || x.json.success === true));
+                        if (sucesso) {
+                            carrinho = [];
+                            renderCart();
+                            var msgSucesso = mensagemErroApi(x.json, 'Vendas registradas com sucesso.');
+                            if (typeof Swal !== 'undefined') {
+                                Swal.fire({
+                                    title: 'Sucesso!',
+                                    text: msgSucesso,
+                                    icon: 'success',
+                                    confirmButtonColor: '#059669',
+                                    confirmButtonText: 'OK'
+                                }).then(function() {
+                                    window.location.reload();
+                                });
+                            } else {
+                                alert(msgSucesso);
+                                window.location.reload();
+                            }
+                            return;
+                        }
+                        var msgErro = mensagemErroApi(
+                            x.json,
+                            'Erro ao processar carrinho' + (x.status ? ' (HTTP ' + x.status + ').' : '.')
+                        );
+                        alertarUsuario(msgErro, 'error');
+                        showErro(msgErro);
+                        btnFinalizar.disabled = false;
+                    })
+                    .catch(function(errFetch) {
+                        console.error('Erro ao finalizar venda:', errFetch);
+                        var msgNet = (errFetch && errFetch.message)
+                            ? ('Erro ao processar carrinho: ' + errFetch.message)
+                            : 'Erro ao processar carrinho. Tente novamente.';
+                        alertarUsuario(msgNet, 'error');
+                        showErro(msgNet);
+                        btnFinalizar.disabled = false;
+                    });
+            } catch (errFin) {
+                console.error('Erro ao finalizar venda:', errFin);
+                alertarUsuario(
+                    (errFin && errFin.message) ? errFin.message : 'Não foi possível finalizar a venda.',
+                    'error'
+                );
+                if (btnFinalizar) btnFinalizar.disabled = false;
+            }
         });
     }
     updateValorTotalDisplay();
