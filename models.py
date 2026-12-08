@@ -128,7 +128,7 @@ class Usuario(UserMixin, db.Model):
     def get_id(self):
         """Identificador Flask-Login incluindo o token de sessão.
 
-        Assim, remember-me e o cookie de sessão carregam o token. Quando
+        Assim, o cookie de sessão carrega o token. Quando
         ``session_token`` muda no banco, o valor persistido no navegador
         deixa de bater e o usuário é deslogado em todos os dispositivos.
         """

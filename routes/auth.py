@@ -456,9 +456,8 @@ def _extrair_credenciais_login():
     dados = request.get_json(silent=True) or request.form
     username = (dados.get('username') or dados.get('login') or dados.get('email') or '').strip()
     password = dados.get('password') or dados.get('senha') or ''
-    remember = bool(dados.get('remember'))
     next_url = (dados.get('next') or request.args.get('next') or '').strip()
-    return username, password, remember, next_url
+    return username, password, next_url
 
 
 MSG_LOGIN_BLOQUEADO = (
@@ -550,7 +549,7 @@ def login():
         return redirect(destino or url_for('auth.login'))
     if request.method == 'POST':
         try:
-            username, password, remember, next_url = _extrair_credenciais_login()
+            username, password, next_url = _extrair_credenciais_login()
 
             if not username or not password:
                 return _responder_erro_login('Preencha usuário e senha.', status=400)
@@ -596,7 +595,7 @@ def login():
             session['login_time'] = agora_ts
             session['last_activity'] = agora_ts
             session.permanent = True
-            login_user(user, remember=remember)
+            login_user(user, remember=False)
             latitude, longitude = _extrair_coordenadas_gps()
             # Captura IP/UA AINDA no request context; grava histórico de forma
             # síncrona (commit explícito). Geolocalização vai em background.

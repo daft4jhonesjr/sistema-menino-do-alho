@@ -319,12 +319,12 @@ Perfis (`Usuario.perfil`): `MASTER` (SaaS, sem `empresa_id` operacional), `DONO`
 ### Login
 
 1. `GET /login` renderiza `templates/auth/login.html`. Se já houver sessão, redireciona para o landing do perfil.
-2. `POST /login` aceita form ou JSON (`username`/`login`/`email` + `password`/`senha`, `remember`, `next`). Limite: 5 POST/minuto por IP (HTTP 429).
+2. `POST /login` aceita form ou JSON (`username`/`login`/`email` + `password`/`senha`, `next`). Limite: 5 POST/minuto por IP (HTTP 429).
 3. `Usuario.query.filter_by(username=...)` e `check_password_hash`. Falha genérica: "Usuário ou senha incorretos".
 4. Quem não é `MASTER` é recusado se a empresa estiver inativa ou se `empresa_id` for nulo.
 5. Se `session_token` estiver vazio, gera um UUID e persiste.
-6. Grava na sessão Flask: `session_token`, `login_time`, `last_activity`, `permanent = True`. `login_user(user, remember=remember)`.
-7. `Usuario.get_id()` devolve `"{id}:{session_token}"`. O cookie de sessão e o remember carregam esse valor.
+6. Grava na sessão Flask: `session_token`, `login_time`, `last_activity`, `permanent = True`. `login_user(user, remember=False)`.
+7. `Usuario.get_id()` devolve `"{id}:{session_token}"`. O cookie de sessão carrega esse valor.
 8. Insere `HistoricoLogin` (IP via `X-Forwarded-For`, User-Agent). Cidade/bairro (GPS do app ou GeoIP) atualiza em thread. `ultimo_acesso` vai para `America/Sao_Paulo`.
 9. Destino: `next` só se for URL interna do mesmo host. `MASTER` sempre cai em `/master-admin`. Os demais vão ao primeiro módulo permitido (`_pos_login_landing`); sem nenhum, `/perfil`.
 10. Cliente JSON (Capacitor / `X-Requested-With`) recebe `{ success, redirect_url, session_token, user_id }`. `static/js/auth-session.js` guarda isso em `localStorage` e, se existir, em Capacitor Preferences. Esse espelho não autentica sozinho: a sessão real continua no cookie.
@@ -335,8 +335,7 @@ Cadastro público (`/cadastro`) não faz login. Cria `FUNCIONARIO` (`role=user`)
 
 Definidos em `app.py` depois de `Flask(__name__)`:
 
-- Sessão: `PERMANENT_SESSION_LIFETIME` = 30 dias, `HttpOnly`, `Secure`, `SameSite=Lax`.
-- Remember-me: mesma duração e as mesmas flags.
+- Sessão: `PERMANENT_SESSION_LIFETIME` = 30 dias, `HttpOnly`, `Secure`, `SameSite=Lax`. Não há cookie remember-me.
 - `SECRET_KEY` assina a sessão. Em produção sem a env var o processo não sobe. Em dev, a chave é aleatória a cada restart (sessões caem).
 
 `checar_expiracao_sessao` (`before_request`, ignora static/login/logout):

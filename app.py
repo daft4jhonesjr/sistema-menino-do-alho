@@ -3256,11 +3256,9 @@ if not any(isinstance(h, RotatingFileHandler) and getattr(h, 'baseFilename', '')
     app.logger.addHandler(file_handler)
 app.logger.setLevel(logging.INFO)
 
-# Sessão e "Lembrar-me": persistir por 30 dias
-app.config['REMEMBER_COOKIE_DURATION'] = timedelta(days=30)
+# Duração máxima do cookie de sessão. O timeout real (inatividade e uso
+# contínuo) continua em checar_expiracao_sessao.
 app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=30)
-app.config['REMEMBER_COOKIE_HTTPONLY'] = True
-app.config['REMEMBER_COOKIE_SECURE'] = True
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SECURE'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
