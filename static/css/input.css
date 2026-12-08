@@ -79,6 +79,22 @@
   pointer-events: auto;
 }
 
+/* Celular: o hover gruda. O toque alterna data-expanded e só isso abre/fecha a pilha. */
+@media (hover: none), (pointer: coarse) {
+  #alertas-sistema-container .alertas-sistema-pilha > :not([hidden]) ~ :not([hidden]) {
+    margin-top: -44px;
+  }
+  #alertas-sistema-container[data-expanded="true"] > .alertas-sistema-pilha > :not([hidden]) ~ :not([hidden]),
+  #alertas-sistema-container.is-expanded > .alertas-sistema-pilha > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 0.75rem;
+  }
+  #alertas-sistema-container[data-expanded="true"] .alerta-sistema-card,
+  #alertas-sistema-container.is-expanded .alerta-sistema-card {
+    --tw-scale-x: 1;
+    --tw-scale-y: 1;
+  }
+}
+
 /* Visualizador de PDF embutido (modal global). */
 .z-\[99999\] { z-index: 99999; }
 .h-\[92vh\] { height: 92vh; height: 92dvh; }

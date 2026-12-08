@@ -2999,20 +2999,20 @@
 
     {% if alertas_sistema %}
     <!-- Alertas globais (Boletos, Radar, Logística): fora do <main>, canto inferior direito, acima do rodapé fixo -->
-    <div id="alertas-sistema-container" class="group pointer-events-auto fixed bottom-28 right-6 z-[80] w-[calc(100%-3rem)] max-w-sm sm:bottom-20">
-        <div class="flex w-full flex-col space-y-[-44px] transition-all duration-300 ease-out group-hover:space-y-3">
+    <div id="alertas-sistema-container" class="group pointer-events-auto fixed bottom-28 right-6 z-[80] w-[calc(100%-3rem)] max-w-sm sm:bottom-20" data-expanded="false" aria-expanded="false">
+        <div class="alertas-sistema-pilha flex w-full flex-col space-y-[-44px] transition-all duration-300 ease-out group-hover:space-y-3 group-data-[expanded=true]:space-y-3">
         {% for alerta in alertas_sistema %}
-        <div id="{{ alerta.id }}" class="alerta-sistema-card hidden relative w-full pointer-events-auto rounded-lg border-l-4 bg-white shadow-lg transition-all duration-300 ease-out dark:bg-gray-800 {{ alerta.cor_border|default('border-red-500') }} {% if loop.index0 == 0 %}z-30{% elif loop.index0 == 1 %}z-20 scale-[0.985] group-hover:scale-100{% else %}z-10 scale-[0.97] group-hover:scale-100{% endif %} translate-y-2 opacity-0">
+        <div id="{{ alerta.id }}" class="alerta-sistema-card hidden relative w-full pointer-events-auto rounded-lg border-l-4 bg-white shadow-lg transition-all duration-300 ease-out dark:bg-gray-800 {{ alerta.cor_border|default('border-red-500') }} {% if loop.index0 == 0 %}z-30{% elif loop.index0 == 1 %}z-20 scale-[0.985] group-hover:scale-100 group-data-[expanded=true]:scale-100{% else %}z-10 scale-[0.97] group-hover:scale-100 group-data-[expanded=true]:scale-100{% endif %} translate-y-2 opacity-0">
             <div class="p-4 flex items-start">
                 <div class="flex-1 min-w-0">
                     <p class="text-sm font-bold text-gray-900 dark:text-white">{{ alerta.titulo }}</p>
                     <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ alerta.mensagem }}</p>
                     {% if alerta.link %}
-                    <a href="{{ alerta.link }}" class="mt-2 inline-block text-xs font-semibold {{ alerta.cor_text|default('text-red-600') }} hover:opacity-80">Ver detalhes &rarr;</a>
+                    <a href="{{ alerta.link }}" onclick="event.stopPropagation()" ontouchend="event.stopPropagation()" class="mt-2 inline-block text-xs font-semibold {{ alerta.cor_text|default('text-red-600') }} hover:opacity-80">Ver detalhes &rarr;</a>
                     {% endif %}
                 </div>
-                <button type="button" onclick="fecharAlerta('{{ alerta.id }}')" class="relative z-10 ml-4 text-gray-400 hover:text-gray-500 focus:outline-none flex-shrink-0">
-                    <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                <button type="button" onclick="event.stopPropagation(); fecharAlerta('{{ alerta.id }}')" ontouchend="event.stopPropagation()" class="relative z-10 ml-4 text-gray-400 hover:text-gray-500 focus:outline-none flex-shrink-0">
+                    <svg class="h-5 w-5 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                 </button>
             </div>
         </div>
@@ -3032,6 +3032,26 @@
         var box = document.getElementById('alertas-sistema-container');
         if (box && box.parentElement !== document.body) {
             document.body.appendChild(box);
+        }
+        if (box) {
+            var toqueTratadoEm = 0;
+            function uiPorToque() {
+                return window.matchMedia('(hover: none), (pointer: coarse)').matches;
+            }
+            function alternarAlertas(e) {
+                if (!uiPorToque()) return;
+                var alvo = e.target && e.target.closest ? e.target.closest('a, button') : null;
+                if (alvo) return;
+                var agora = Date.now();
+                if (e.type === 'click' && (agora - toqueTratadoEm) < 450) return;
+                if (e.type === 'touchend') toqueTratadoEm = agora;
+                var aberto = box.getAttribute('data-expanded') === 'true';
+                box.setAttribute('data-expanded', aberto ? 'false' : 'true');
+                box.setAttribute('aria-expanded', aberto ? 'false' : 'true');
+                box.classList.toggle('is-expanded', !aberto);
+            }
+            box.addEventListener('touchend', alternarAlertas, { passive: true });
+            box.addEventListener('click', alternarAlertas);
         }
         var tempoAtual = new Date().getTime();
         {% for alerta in alertas_sistema %}
