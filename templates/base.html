@@ -166,10 +166,13 @@
     <style>
         html, body {
             width: 100%;
-            height: 100%;
+            /* height auto: height 100% limita a caixa do body à viewport e
+               o sticky da barra verde solta depois de uma tela de rolagem. */
+            height: auto;
             min-height: 100%;
         }
-        /* Shell da app: logo no fluxo do documento; barra verde sticky; scroll na página */
+        /* Shell da app: logo no fluxo do documento; barra verde sticky; scroll na página.
+           html/body ficam com overflow visível: overflow-hidden no pai anula position:sticky. */
         body.app-shell {
             display: flex;
             flex-direction: column;
@@ -179,7 +182,11 @@
             flex-shrink: 0;
         }
         body.app-shell > nav#site-nav {
+            position: sticky;
+            top: env(safe-area-inset-top, 0px);
+            z-index: 40;
             flex-shrink: 0;
+            width: 100%;
         }
         body.app-shell > main {
             flex: 1 1 auto;
@@ -481,8 +488,9 @@
             to { opacity: 1; transform: translateY(0); }
         }
 
-        /* Nav e footer estáveis — nomes únicos (a API não permite o mesmo name em dois elementos) */
-        body > nav {
+        /* Nome no filho da barra: view-transition-name no próprio sticky quebra position:sticky.
+           O drawer mobile (#site-nav-links) fica de fora — nome duplicado também invalida a transição. */
+        #site-nav > .w-full {
             view-transition-name: fixed-nav;
         }
         body > footer {
