@@ -83,6 +83,126 @@
 
         </section>
 
+        {# ── Card: Verificação em Dois Fatores (2FA) ── #}
+        <section class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6" id="secao-2fa">
+        <h3 class="text-lg font-bold text-emerald-700 dark:text-emerald-500 border-b border-gray-100 dark:border-gray-700 pb-2 mb-4 flex items-center gap-2">
+            <svg class="w-5 h-5 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+            Verificação em Dois Fatores (Google Authenticator)
+        </h3>
+
+        {% if usuario.two_factor_enabled %}
+        {# ── 2FA ATIVO ── #}
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div class="flex items-center gap-3">
+                <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                    <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
+                    Ativado
+                </span>
+                <p class="text-sm text-gray-500 dark:text-gray-400">Seu login está protegido com autenticação de dois fatores.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" id="btn-revogar-dispositivos"
+                        class="px-3 py-1.5 text-xs font-medium rounded-md border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
+                    Revogar computadores confiáveis
+                </button>
+                <button type="button" id="btn-abrir-desativar-2fa"
+                        class="px-3 py-1.5 text-xs font-medium rounded-md bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400 hover:bg-red-200 dark:hover:bg-red-900/50 transition-colors">
+                    Desativar 2FA
+                </button>
+            </div>
+        </div>
+        {% else %}
+        {# ── 2FA INATIVO ── #}
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+                <p class="text-sm text-gray-700 dark:text-gray-300 font-medium">Adicione uma camada extra de segurança ao seu login.</p>
+                <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Use o Google Authenticator ou qualquer app TOTP compatível para gerar códigos temporários.</p>
+            </div>
+            <button type="button" id="btn-ativar-2fa"
+                    class="shrink-0 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-md transition-colors flex items-center gap-2">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                Ativar 2FA
+            </button>
+        </div>
+        {% endif %}
+        </section>
+
+        {# ── Modal: Ativar 2FA ── #}
+        <div id="modal-ativar-2fa" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <div class="bg-gray-900 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-sm p-6 space-y-4">
+                <div class="flex items-center justify-between">
+                    <h4 class="text-base font-bold text-white flex items-center gap-2">
+                        <svg class="w-5 h-5 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                        Configurar 2FA
+                    </h4>
+                    <button type="button" id="btn-fechar-modal-2fa" class="text-gray-400 hover:text-white transition-colors">
+                        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                    </button>
+                </div>
+
+                <div id="2fa-loading" class="text-center py-8">
+                    <div class="animate-spin w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full mx-auto mb-3"></div>
+                    <p class="text-sm text-gray-400">Gerando QR Code...</p>
+                </div>
+
+                <div id="2fa-conteudo" class="hidden space-y-4">
+                    <p class="text-xs text-gray-400">1. Abra o <strong class="text-white">Google Authenticator</strong> e escaneie o QR Code abaixo:</p>
+                    <div class="flex justify-center">
+                        <img id="2fa-qrcode" src="" alt="QR Code 2FA" class="rounded-lg w-48 h-48 bg-white p-1">
+                    </div>
+                    <details class="text-xs">
+                        <summary class="text-gray-400 cursor-pointer hover:text-white">Prefere digitar a chave manualmente?</summary>
+                        <code id="2fa-secret-manual" class="block mt-2 bg-gray-800 rounded px-3 py-2 text-emerald-300 break-all select-all"></code>
+                    </details>
+                    <p class="text-xs text-gray-400">2. Digite o código de <strong class="text-white">6 dígitos</strong> gerado pelo app para confirmar:</p>
+                    <input type="text"
+                           id="2fa-codigo-confirmar"
+                           inputmode="numeric"
+                           autocomplete="one-time-code"
+                           maxlength="6"
+                           pattern="\d{6}"
+                           placeholder="000000"
+                           class="w-full px-4 py-2.5 text-center tracking-widest text-xl rounded-lg border border-gray-600 bg-gray-800 text-white placeholder-gray-500 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
+                    <label class="flex items-center gap-2 cursor-pointer select-none">
+                        <input type="checkbox" id="2fa-confiar-dispositivo" class="w-4 h-4 rounded border-gray-600 text-emerald-600 focus:ring-emerald-500 bg-gray-700">
+                        <span class="text-xs text-gray-300">Você confia neste computador? <span class="text-gray-500">(Não pedir código por 30 dias)</span></span>
+                    </label>
+                    <button type="button" id="btn-confirmar-ativar-2fa"
+                            class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-lg font-medium transition-colors flex items-center justify-center gap-2">
+                        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+                        Ativar 2FA
+                    </button>
+                </div>
+
+                <div id="2fa-erro-load" class="hidden text-center py-4">
+                    <p class="text-sm text-red-400">Erro ao carregar QR Code. Tente novamente.</p>
+                    <button type="button" id="btn-tentar-novamente-2fa" class="mt-2 text-xs text-emerald-400 hover:text-emerald-300">Tentar novamente</button>
+                </div>
+            </div>
+        </div>
+
+        {# ── Modal: Desativar 2FA ── #}
+        <div id="modal-desativar-2fa" class="fixed inset-0 z-50 hidden flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <div class="bg-gray-900 rounded-2xl shadow-2xl border border-gray-700 w-full max-w-sm p-6 space-y-4">
+                <div class="flex items-center justify-between">
+                    <h4 class="text-base font-bold text-white">Desativar 2FA</h4>
+                    <button type="button" id="btn-fechar-modal-desativar-2fa" class="text-gray-400 hover:text-white transition-colors">
+                        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                    </button>
+                </div>
+                <p class="text-xs text-gray-400">Para confirmar, informe sua senha atual:</p>
+                <input type="password"
+                       id="2fa-senha-desativar"
+                       autocomplete="current-password"
+                       placeholder="Sua senha atual"
+                       class="w-full px-4 py-2.5 rounded-lg border border-gray-600 bg-gray-800 text-white placeholder-gray-500 focus:ring-2 focus:ring-red-500 focus:border-red-500">
+                <button type="button" id="btn-confirmar-desativar-2fa"
+                        class="w-full bg-red-600 hover:bg-red-700 text-white py-2.5 rounded-lg font-medium transition-colors">
+                    Confirmar e Desativar
+                </button>
+            </div>
+        </div>
+
         <section class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
         <h3 class="text-lg font-bold text-emerald-700 dark:text-emerald-500 border-b border-gray-100 dark:border-gray-700 pb-2 mb-4">Segurança da Sessão</h3>
 
@@ -1339,5 +1459,215 @@ document.addEventListener('DOMContentLoaded', function() {
     atualizarEstadosPermissoesUI();
     atualizarEstadoFaceIdUI();
 });
+</script>
+
+{# ── Script: 2FA (Google Authenticator) ── #}
+<script>
+(function() {
+    'use strict';
+
+    function getCsrf2fa() {
+        var m = document.querySelector('meta[name="csrf-token"]');
+        return m ? (m.getAttribute('content') || '') : '';
+    }
+
+    function fetch2fa(url, body) {
+        return fetch(url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-CSRFToken': getCsrf2fa(),
+            },
+            body: JSON.stringify(body),
+            credentials: 'include',
+        });
+    }
+
+    function swal2fa(opts) {
+        if (typeof Swal === 'undefined') {
+            alert(opts.text || opts.title || '');
+            return Promise.resolve();
+        }
+        return Swal.fire(Object.assign({
+            background: '#1e293b',
+            color: '#f8fafc',
+            confirmButtonColor: '#10b981',
+        }, opts));
+    }
+
+    // ── Ativar 2FA ──────────────────────────────────────────────────────────
+    var btnAtivar = document.getElementById('btn-ativar-2fa');
+    var modal2fa = document.getElementById('modal-ativar-2fa');
+    var loadingEl = document.getElementById('2fa-loading');
+    var conteudoEl = document.getElementById('2fa-conteudo');
+    var erroEl = document.getElementById('2fa-erro-load');
+    var imgQr = document.getElementById('2fa-qrcode');
+    var secretEl = document.getElementById('2fa-secret-manual');
+    var codigoEl = document.getElementById('2fa-codigo-confirmar');
+    var confiarEl = document.getElementById('2fa-confiar-dispositivo');
+    var btnFecharAtiv = document.getElementById('btn-fechar-modal-2fa');
+    var btnTentarNov = document.getElementById('btn-tentar-novamente-2fa');
+    var btnConfAtiv = document.getElementById('btn-confirmar-ativar-2fa');
+
+    function abrirModal2fa() {
+        if (!modal2fa) return;
+        modal2fa.classList.remove('hidden');
+        modal2fa.classList.add('flex');
+        if (loadingEl) loadingEl.classList.remove('hidden');
+        if (conteudoEl) conteudoEl.classList.add('hidden');
+        if (erroEl) erroEl.classList.add('hidden');
+        iniciarSetup2fa();
+    }
+
+    function fecharModal2fa() {
+        if (!modal2fa) return;
+        modal2fa.classList.add('hidden');
+        modal2fa.classList.remove('flex');
+        if (codigoEl) codigoEl.value = '';
+        if (confiarEl) confiarEl.checked = false;
+    }
+
+    async function iniciarSetup2fa() {
+        try {
+            var resp = await fetch2fa('/api/2fa/iniciar', {});
+            var data = await resp.json();
+            if (!resp.ok || !data.success) throw new Error(data.error || 'Erro ao gerar QR Code.');
+            if (imgQr) imgQr.src = data.qr_code || '';
+            if (secretEl) secretEl.textContent = data.secret_manual || '';
+            if (loadingEl) loadingEl.classList.add('hidden');
+            if (conteudoEl) conteudoEl.classList.remove('hidden');
+            if (codigoEl) { codigoEl.value = ''; codigoEl.focus(); }
+        } catch (e) {
+            if (loadingEl) loadingEl.classList.add('hidden');
+            if (erroEl) erroEl.classList.remove('hidden');
+        }
+    }
+
+    async function confirmarAtivar2fa() {
+        var codigo = codigoEl ? codigoEl.value.trim() : '';
+        var confiar = confiarEl ? confiarEl.checked : false;
+        if (!codigo || codigo.length !== 6 || !/^\d{6}$/.test(codigo)) {
+            swal2fa({ title: 'Código inválido', text: 'Digite os 6 dígitos do Google Authenticator.', icon: 'warning', confirmButtonText: 'OK' });
+            if (codigoEl) codigoEl.focus();
+            return;
+        }
+        if (btnConfAtiv) { btnConfAtiv.disabled = true; btnConfAtiv.textContent = 'Verificando...'; }
+        try {
+            var resp = await fetch2fa('/api/2fa/confirmar', { codigo: codigo, confiar_dispositivo: confiar });
+            var data = await resp.json();
+            if (!resp.ok || !data.success) throw new Error(data.error || 'Código incorreto.');
+            fecharModal2fa();
+            await swal2fa({ title: 'Sucesso!', text: data.message || '2FA ativado com sucesso!', icon: 'success', confirmButtonText: 'OK' });
+            window.location.reload();
+        } catch (e) {
+            swal2fa({ title: 'Erro', text: e.message || 'Erro ao ativar 2FA.', icon: 'error', confirmButtonText: 'Tentar Novamente' });
+            if (codigoEl) { codigoEl.value = ''; codigoEl.focus(); }
+        } finally {
+            if (btnConfAtiv) { btnConfAtiv.disabled = false; btnConfAtiv.textContent = 'Ativar 2FA'; }
+        }
+    }
+
+    if (btnAtivar) btnAtivar.addEventListener('click', abrirModal2fa);
+    if (btnFecharAtiv) btnFecharAtiv.addEventListener('click', fecharModal2fa);
+    if (btnTentarNov) btnTentarNov.addEventListener('click', iniciarSetup2fa);
+    if (btnConfAtiv) btnConfAtiv.addEventListener('click', confirmarAtivar2fa);
+    if (codigoEl) {
+        codigoEl.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') { e.preventDefault(); confirmarAtivar2fa(); }
+            if (!/[\d\b\t]/.test(e.key) && !e.ctrlKey && !e.metaKey) e.preventDefault();
+        });
+    }
+    // Fecha ao clicar fora
+    if (modal2fa) {
+        modal2fa.addEventListener('click', function(e) {
+            if (e.target === modal2fa) fecharModal2fa();
+        });
+    }
+
+    // ── Desativar 2FA ────────────────────────────────────────────────────────
+    var btnAbrirDesativ = document.getElementById('btn-abrir-desativar-2fa');
+    var modalDesativ = document.getElementById('modal-desativar-2fa');
+    var senhaDesativEl = document.getElementById('2fa-senha-desativar');
+    var btnFecharDesativ = document.getElementById('btn-fechar-modal-desativar-2fa');
+    var btnConfDesativ = document.getElementById('btn-confirmar-desativar-2fa');
+
+    function abrirModalDesativar() {
+        if (!modalDesativ) return;
+        modalDesativ.classList.remove('hidden');
+        modalDesativ.classList.add('flex');
+        if (senhaDesativEl) { senhaDesativEl.value = ''; senhaDesativEl.focus(); }
+    }
+
+    function fecharModalDesativar() {
+        if (!modalDesativ) return;
+        modalDesativ.classList.add('hidden');
+        modalDesativ.classList.remove('flex');
+    }
+
+    async function confirmarDesativar2fa() {
+        var senha = senhaDesativEl ? senhaDesativEl.value.trim() : '';
+        if (!senha) {
+            swal2fa({ title: 'Senha obrigatória', text: 'Informe sua senha atual para desativar o 2FA.', icon: 'warning', confirmButtonText: 'OK' });
+            if (senhaDesativEl) senhaDesativEl.focus();
+            return;
+        }
+        if (btnConfDesativ) { btnConfDesativ.disabled = true; btnConfDesativ.textContent = 'Desativando...'; }
+        try {
+            var resp = await fetch2fa('/api/2fa/desativar', { senha_atual: senha });
+            var data = await resp.json();
+            if (!resp.ok || !data.success) throw new Error(data.error || 'Erro ao desativar.');
+            fecharModalDesativar();
+            await swal2fa({ title: '2FA Desativado', text: data.message || '2FA desativado.', icon: 'info', confirmButtonText: 'OK' });
+            window.location.reload();
+        } catch (e) {
+            swal2fa({ title: 'Erro', text: e.message || 'Erro ao desativar 2FA.', icon: 'error', confirmButtonText: 'Tentar Novamente' });
+            if (senhaDesativEl) { senhaDesativEl.value = ''; senhaDesativEl.focus(); }
+        } finally {
+            if (btnConfDesativ) { btnConfDesativ.disabled = false; btnConfDesativ.textContent = 'Confirmar e Desativar'; }
+        }
+    }
+
+    if (btnAbrirDesativ) btnAbrirDesativ.addEventListener('click', abrirModalDesativar);
+    if (btnFecharDesativ) btnFecharDesativ.addEventListener('click', fecharModalDesativar);
+    if (btnConfDesativ) btnConfDesativ.addEventListener('click', confirmarDesativar2fa);
+    if (senhaDesativEl) {
+        senhaDesativEl.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') { e.preventDefault(); confirmarDesativar2fa(); }
+        });
+    }
+    if (modalDesativ) {
+        modalDesativ.addEventListener('click', function(e) {
+            if (e.target === modalDesativ) fecharModalDesativar();
+        });
+    }
+
+    // ── Revogar dispositivos confiáveis ──────────────────────────────────────
+    var btnRevogar = document.getElementById('btn-revogar-dispositivos');
+    if (btnRevogar) {
+        btnRevogar.addEventListener('click', async function() {
+            var confirm = await swal2fa({
+                title: 'Revogar dispositivos?',
+                text: 'Todos os computadores confiáveis serão removidos e o código 2FA será exigido no próximo login.',
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonText: 'Revogar',
+                cancelButtonText: 'Cancelar',
+                confirmButtonColor: '#ef4444',
+                cancelButtonColor: '#6b7280',
+            });
+            if (!confirm.isConfirmed) return;
+            try {
+                var resp = await fetch2fa('/api/2fa/revogar-dispositivos', {});
+                var data = await resp.json();
+                if (!resp.ok || !data.success) throw new Error(data.error || 'Erro ao revogar.');
+                await swal2fa({ title: 'Revogado!', text: data.message || 'Dispositivos revogados.', icon: 'success', confirmButtonText: 'OK' });
+            } catch (e) {
+                swal2fa({ title: 'Erro', text: e.message || 'Erro ao revogar dispositivos.', icon: 'error', confirmButtonText: 'OK' });
+            }
+        });
+    }
+})();
 </script>
 {% endblock %}

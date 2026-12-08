@@ -19,9 +19,13 @@ DEFINIÇÃO opera fora do contexto de tenant (login/cadastro são públicos;
 perfil/configurações usam só ``login_required``; gerenciar_usuarios usa
 ``tenant_required`` explicitamente porque é função de DONO).
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
+import io
 import json
 import os
+import re
+import secrets
 import threading
 import time
 import traceback
@@ -40,7 +44,7 @@ import cloudinary
 import cloudinary.uploader
 
 from models import (
-    db, Usuario, Empresa, Configuracao, HistoricoLogin,
+    db, Usuario, Empresa, Configuracao, HistoricoLogin, DispositivoConfiavel,
     PERFIL_DONO, PERFIL_FUNCIONARIO, PERFIL_MASTER,
     MODULOS_PERMISSAO,
 )
@@ -460,6 +464,37 @@ def _extrair_credenciais_login():
     return username, password, next_url
 
 
+# Padrão para detectar caracteres HTML/script perigosos no username
+_RE_CHARS_PERIGOSOS_USERNAME = re.compile(r'[<>"\';\\]')
+
+_USERNAME_MAX_LEN = 80
+_PASSWORD_MAX_LEN = 128
+
+
+def _validar_credenciais_login(username, password):
+    """Valida e sanitiza username/password antes de qualquer query.
+
+    Retorna ``(ok, mensagem_erro)`` — quando ``ok`` é False o caller deve
+    responder com erro 400 imediatamente, sem consultar o banco.
+    """
+    if not username:
+        return False, 'Preencha o campo de usuário.'
+    if not password:
+        return False, 'Preencha o campo de senha.'
+
+    # Limites de tamanho (proteção contra payloads maliciosos grandes)
+    if len(username) > _USERNAME_MAX_LEN:
+        return False, 'Usuário inválido.'
+    if len(password) > _PASSWORD_MAX_LEN:
+        return False, 'Senha inválida.'
+
+    # Bloqueia caracteres HTML/script no username (XSS / SQLi via reflection)
+    if _RE_CHARS_PERIGOSOS_USERNAME.search(username):
+        return False, 'Usuário contém caracteres não permitidos.'
+
+    return True, None
+
+
 MSG_LOGIN_BLOQUEADO = (
     'Muitas tentativas incorretas. Por segurança, tente novamente em 5 minutos.'
 )
@@ -551,8 +586,10 @@ def login():
         try:
             username, password, next_url = _extrair_credenciais_login()
 
-            if not username or not password:
-                return _responder_erro_login('Preencha usuário e senha.', status=400)
+            # ── Blindagem de entrada (XSS / SQLi) ──────────────────────────
+            ok_val, msg_val = _validar_credenciais_login(username, password)
+            if not ok_val:
+                return _responder_erro_login(msg_val, status=400)
 
             if _login_esta_bloqueado(username):
                 return _responder_erro_login(MSG_LOGIN_BLOQUEADO, status=429)
@@ -580,6 +617,30 @@ def login():
                         'Seu usuário não está vinculado a nenhuma empresa. Contate o administrador.',
                         status=403,
                     )
+
+            # ── Verificação 2FA ────────────────────────────────────────────
+            if getattr(user, 'two_factor_enabled', False):
+                # Checa se este dispositivo já é confiável (cookie + DB)
+                token_cookie = request.cookies.get('trusted_2fa_device')
+                dispositivo_confiavel = False
+                if token_cookie:
+                    token_hash = hashlib.sha256(token_cookie.encode()).hexdigest()
+                    agora_utc = datetime.utcnow()
+                    registro_dc = DispositivoConfiavel.query.filter_by(
+                        usuario_id=user.id, token_hash=token_hash
+                    ).first()
+                    if registro_dc and registro_dc.expira_em > agora_utc:
+                        dispositivo_confiavel = True
+
+                if not dispositivo_confiavel:
+                    # Salva pendência na sessão (5 minutos de janela)
+                    agora_ts = datetime.now(timezone.utc).timestamp()
+                    session['pending_2fa_user_id'] = user.id
+                    session['pending_2fa_ts'] = agora_ts
+                    session['pending_2fa_next'] = next_url
+                    if _login_wants_json():
+                        return jsonify({'success': True, 'requires_2fa': True}), 200
+                    return render_template('auth/login.html', requires_2fa=True)
 
             if not getattr(user, 'session_token', None):
                 user.session_token = str(uuid.uuid4())
@@ -669,6 +730,318 @@ def logout():
     session.pop('session_token', None)
     logout_user()
     return redirect(url_for('auth.login'))
+
+
+# ============================================================
+# HELPERS 2FA
+# ============================================================
+
+_2FA_TENTATIVAS_LOCK = threading.Lock()
+_2FA_TENTATIVAS = {}  # chave: usuario_id -> {'count': int, 'window_start': float}
+_2FA_MAX_TENTATIVAS = 5
+_2FA_JANELA_SEGUNDOS = 300  # 5 minutos
+
+
+def _2fa_esta_bloqueado(usuario_id):
+    agora = time.time()
+    with _2FA_TENTATIVAS_LOCK:
+        info = _2FA_TENTATIVAS.get(usuario_id)
+        if not info:
+            return False
+        if agora - info['window_start'] >= _2FA_JANELA_SEGUNDOS:
+            _2FA_TENTATIVAS.pop(usuario_id, None)
+            return False
+        return info['count'] >= _2FA_MAX_TENTATIVAS
+
+
+def _registrar_falha_2fa(usuario_id):
+    agora = time.time()
+    with _2FA_TENTATIVAS_LOCK:
+        info = _2FA_TENTATIVAS.get(usuario_id)
+        if not info or agora - info['window_start'] >= _2FA_JANELA_SEGUNDOS:
+            _2FA_TENTATIVAS[usuario_id] = {'count': 1, 'window_start': agora}
+        else:
+            info['count'] += 1
+
+
+def _zerar_tentativas_2fa(usuario_id):
+    with _2FA_TENTATIVAS_LOCK:
+        _2FA_TENTATIVAS.pop(usuario_id, None)
+
+
+def _gerar_cookie_dispositivo_confiavel(response, usuario_id, dispositivo_str):
+    """Gera token seguro, persiste hash no DB e define cookie no response."""
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    agora_utc = datetime.utcnow()
+    expira = agora_utc + timedelta(days=30)
+    dc = DispositivoConfiavel(
+        usuario_id=usuario_id,
+        token_hash=token_hash,
+        dispositivo=(dispositivo_str or 'Desconhecido')[:200],
+        criado_em=agora_utc,
+        expira_em=expira,
+    )
+    db.session.add(dc)
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return  # Falha silenciosa — login prossegue sem cookie de confiança
+    # Detecta HTTPS para setar Secure=True
+    is_https = (
+        request.is_secure
+        or request.environ.get('HTTP_X_FORWARDED_PROTO', '').lower() == 'https'
+    )
+    response.set_cookie(
+        'trusted_2fa_device',
+        token,
+        max_age=30 * 24 * 3600,
+        httponly=True,
+        secure=is_https,
+        samesite='Lax',
+    )
+
+
+# ============================================================
+# ROTA: /login/verificar-2fa
+# ============================================================
+
+@auth_bp.route('/login/verificar-2fa', methods=['POST'])
+def verificar_2fa_login():
+    """Segunda etapa do login: verifica o código TOTP enviado pelo usuário."""
+    dados = request.get_json(silent=True) or request.form
+    codigo = (dados.get('codigo') or '').strip()
+    confiar = bool(dados.get('confiar_dispositivo') or dados.get('confiar'))
+
+    # Recupera pendência da sessão
+    usuario_id = session.get('pending_2fa_user_id')
+    ts_pendencia = session.get('pending_2fa_ts', 0)
+    next_url = session.get('pending_2fa_next', '')
+
+    if not usuario_id:
+        return jsonify(success=False, error='Sessão expirada. Faça login novamente.'), 401
+
+    # Janela de 5 minutos para concluir o 2FA
+    agora_ts = datetime.now(timezone.utc).timestamp()
+    if agora_ts - ts_pendencia > 300:
+        session.pop('pending_2fa_user_id', None)
+        session.pop('pending_2fa_ts', None)
+        session.pop('pending_2fa_next', None)
+        return jsonify(success=False, error='Tempo esgotado. Faça login novamente.'), 401
+
+    if _2fa_esta_bloqueado(usuario_id):
+        return jsonify(
+            success=False,
+            error='Muitas tentativas incorretas. Aguarde 5 minutos.',
+        ), 429
+
+    if not codigo or len(codigo) != 6 or not codigo.isdigit():
+        return jsonify(success=False, error='Informe o código de 6 dígitos.'), 400
+
+    usuario = Usuario.query.get(usuario_id)
+    if not usuario or not getattr(usuario, 'two_factor_enabled', False) or not usuario.totp_secret:
+        session.pop('pending_2fa_user_id', None)
+        session.pop('pending_2fa_ts', None)
+        session.pop('pending_2fa_next', None)
+        return jsonify(success=False, error='Configuração 2FA inválida.'), 400
+
+    try:
+        import pyotp
+        totp = pyotp.TOTP(usuario.totp_secret)
+        valido = totp.verify(codigo, valid_window=1)
+    except Exception as exc:
+        current_app.logger.error('Erro ao verificar TOTP: %s', exc)
+        return jsonify(success=False, error='Erro ao verificar o código. Tente novamente.'), 500
+
+    if not valido:
+        _registrar_falha_2fa(usuario_id)
+        return jsonify(success=False, error='Código incorreto. Tente novamente.'), 401
+
+    # Código válido — limpa pendência e conclui o login
+    _zerar_tentativas_2fa(usuario_id)
+    session.pop('pending_2fa_user_id', None)
+    session.pop('pending_2fa_ts', None)
+    session.pop('pending_2fa_next', None)
+
+    if not getattr(usuario, 'session_token', None):
+        usuario.session_token = str(uuid.uuid4())
+        _safe_db_commit()
+
+    session['session_token'] = usuario.session_token
+    agora_ts_novo = datetime.now(timezone.utc).timestamp()
+    session['login_time'] = agora_ts_novo
+    session['last_activity'] = agora_ts_novo
+    session.permanent = True
+    login_user(usuario, remember=False)
+
+    # Histórico de login
+    ip_login = _extrair_ip_cliente()
+    dispositivo_login = _extrair_dispositivo_login()
+    registro_hist = _registrar_historico_login(
+        usuario,
+        ip=ip_login,
+        dispositivo=dispositivo_login,
+        resolver_geo=False,
+    )
+    if registro_hist is not None:
+        _atualizar_localizacao_historico_deferred(
+            registro_hist.id, ip=ip_login,
+        )
+
+    # Atualiza ultimo_acesso
+    try:
+        import pytz
+        fuso = pytz.timezone('America/Sao_Paulo')
+        usuario.ultimo_acesso = datetime.now(fuso).replace(tzinfo=None)
+        db.session.commit()
+    except Exception:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+
+    destino_padrao = _pos_login_landing(usuario) or url_for('auth.login')
+    if not _is_safe_next_url(next_url):
+        next_url = destino_padrao
+    if getattr(usuario, 'is_master', lambda: False)():
+        next_url = url_for('master.master_admin')
+
+    resp = jsonify(success=True, redirect_url=next_url,
+                   session_token=usuario.session_token, user_id=usuario.id)
+
+    if confiar:
+        _gerar_cookie_dispositivo_confiavel(resp, usuario.id, dispositivo_login)
+
+    return resp, 200
+
+
+# ============================================================
+# ROTAS: /api/2fa/*  (configuração do TOTP)
+# ============================================================
+
+@auth_bp.route('/api/2fa/iniciar', methods=['POST'])
+@login_required
+def api_2fa_iniciar():
+    """Gera novo secret TOTP temporário na sessão e retorna QR Code (base64)."""
+    try:
+        import pyotp
+        import qrcode
+        import base64
+    except ImportError as exc:
+        return jsonify(success=False, error=f'Dependência ausente: {exc}'), 500
+
+    secret = pyotp.random_base32()
+    session['pending_totp_secret'] = secret
+
+    # Usa nome/username como label
+    label = getattr(current_user, 'nome', None) or current_user.username or 'Usuario'
+    uri = pyotp.totp.TOTP(secret).provisioning_uri(
+        name=label,
+        issuer_name='Sistema Menino do Alho',
+    )
+
+    # Gera QR code como PNG base64
+    img = qrcode.make(uri)
+    buf = io.BytesIO()
+    img.save(buf, format='PNG')
+    buf.seek(0)
+    qr_b64 = base64.b64encode(buf.read()).decode('utf-8')
+
+    return jsonify(
+        success=True,
+        qr_code=f'data:image/png;base64,{qr_b64}',
+        secret_manual=secret,
+    )
+
+
+@auth_bp.route('/api/2fa/confirmar', methods=['POST'])
+@login_required
+def api_2fa_confirmar():
+    """Valida código e ativa o 2FA. Opcionalmente confia no dispositivo atual."""
+    try:
+        import pyotp
+    except ImportError as exc:
+        return jsonify(success=False, error=f'Dependência ausente: {exc}'), 500
+
+    dados = request.get_json(silent=True) or request.form
+    codigo = (dados.get('codigo') or '').strip()
+    confiar = bool(dados.get('confiar_dispositivo') or dados.get('confiar'))
+
+    secret = session.get('pending_totp_secret')
+    if not secret:
+        return jsonify(success=False, error='Sessão inválida. Reinicie o processo.'), 400
+
+    if not codigo or len(codigo) != 6 or not codigo.isdigit():
+        return jsonify(success=False, error='Informe o código de 6 dígitos.'), 400
+
+    totp = pyotp.TOTP(secret)
+    if not totp.verify(codigo, valid_window=1):
+        return jsonify(success=False, error='Código incorreto. Tente novamente.'), 401
+
+    # Salva no usuário
+    current_user.totp_secret = secret
+    current_user.two_factor_enabled = True
+    session.pop('pending_totp_secret', None)
+    ok, err = _safe_db_commit()
+    if not ok:
+        return jsonify(success=False, error=err or 'Erro ao salvar configuração 2FA.'), 500
+
+    resp_data = {'success': True, 'message': 'Verificação em dois fatores ativada com sucesso!'}
+    resp = jsonify(resp_data)
+
+    if confiar:
+        _gerar_cookie_dispositivo_confiavel(
+            resp, current_user.id, _extrair_dispositivo_login()
+        )
+
+    return resp, 200
+
+
+@auth_bp.route('/api/2fa/desativar', methods=['POST'])
+@login_required
+def api_2fa_desativar():
+    """Desativa o 2FA após confirmar a senha atual do usuário."""
+    dados = request.get_json(silent=True) or request.form
+    senha_atual = (dados.get('senha_atual') or dados.get('senha') or '').strip()
+
+    if not senha_atual:
+        return jsonify(success=False, error='Informe sua senha atual para desativar o 2FA.'), 400
+
+    if not check_password_hash(current_user.password_hash, senha_atual):
+        return jsonify(success=False, error='Senha incorreta.'), 401
+
+    try:
+        # Remove dispositivos confiáveis
+        DispositivoConfiavel.query.filter_by(usuario_id=current_user.id).delete()
+        current_user.two_factor_enabled = False
+        current_user.totp_secret = None
+        ok, err = _safe_db_commit()
+        if not ok:
+            return jsonify(success=False, error=err or 'Erro ao desativar 2FA.'), 500
+    except Exception as exc:
+        db.session.rollback()
+        return jsonify(success=False, error='Erro ao desativar 2FA.'), 500
+
+    resp = jsonify(success=True, message='Verificação em dois fatores desativada.')
+    # Remove o cookie de dispositivo confiável
+    resp.delete_cookie('trusted_2fa_device')
+    return resp, 200
+
+
+@auth_bp.route('/api/2fa/revogar-dispositivos', methods=['POST'])
+@login_required
+def api_2fa_revogar_dispositivos():
+    """Revoga todos os dispositivos confiáveis do usuário logado."""
+    try:
+        DispositivoConfiavel.query.filter_by(usuario_id=current_user.id).delete()
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        return jsonify(success=False, error='Erro ao revogar dispositivos.'), 500
+    resp = jsonify(success=True, message='Todos os dispositivos confiáveis foram revogados.')
+    resp.delete_cookie('trusted_2fa_device')
+    return resp, 200
 
 
 @auth_bp.route('/configuracoes', methods=['GET', 'POST'])

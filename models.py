@@ -122,6 +122,9 @@ class Usuario(UserMixin, db.Model):
     # Lista JSON de módulos permitidos (ex.: ["dashboard", "vendas", "caixa"]).
     # Armazenada como TEXT para compatibilidade SQLite/PostgreSQL na migração inline.
     permissoes = db.Column(db.Text, nullable=True)
+    # 2FA via TOTP (Google Authenticator)
+    totp_secret = db.Column(db.String(64), nullable=True)
+    two_factor_enabled = db.Column(db.Boolean, default=False, nullable=False, server_default='0')
 
     empresa = db.relationship('Empresa', backref=db.backref('usuarios', lazy='dynamic'))
 
@@ -264,6 +267,36 @@ class HistoricoLogin(db.Model):
 
     def __repr__(self):
         return f'<HistoricoLogin {self.id} usuario={self.usuario_id}>'
+
+
+class DispositivoConfiavel(db.Model):
+    """Dispositivos marcados como confiáveis pelo usuário no fluxo 2FA.
+
+    O token real NUNCA é armazenado — apenas seu hash SHA-256.
+    A validade padrão é 30 dias a partir da criação.
+    """
+
+    __tablename__ = 'dispositivos_confiaveis'
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    usuario_id = db.Column(
+        db.Integer,
+        db.ForeignKey('usuarios.id', ondelete='CASCADE'),
+        nullable=False,
+        index=True,
+    )
+    token_hash = db.Column(db.String(64), nullable=False, index=True)
+    dispositivo = db.Column(db.String(200), nullable=True)
+    criado_em = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    expira_em = db.Column(db.DateTime, nullable=False)
+
+    usuario = db.relationship(
+        'Usuario',
+        backref=db.backref('dispositivos_confiaveis', lazy='dynamic'),
+    )
+
+    def __repr__(self):
+        return f'<DispositivoConfiavel {self.id} usuario={self.usuario_id}>'
 
 
 class Cliente(db.Model):

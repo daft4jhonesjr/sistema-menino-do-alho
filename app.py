@@ -31,6 +31,7 @@ from models import (
     PushSubscription,
     LogAtividade,
     HistoricoLogin,
+    DispositivoConfiavel,
     Empresa,
     Lembrete,
     VotoFrase,
@@ -5313,6 +5314,32 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
         except (OperationalError, Exception) as e:
             db.session.rollback()
             app.logger.error(f"Migração permissoes (usuarios) falhou: {e}")
+        # Migração: colunas 2FA (TOTP / Google Authenticator)
+        try:
+            if _adicionar_coluna_se_ausente('usuarios', 'totp_secret', 'VARCHAR(64)'):
+                app.logger.info('Migração: coluna totp_secret adicionada em usuarios.')
+        except Exception as e:
+            db.session.rollback()
+            app.logger.error(f"Migração totp_secret (usuarios) falhou: {e}")
+        try:
+            if _adicionar_coluna_se_ausente('usuarios', 'two_factor_enabled', 'BOOLEAN NOT NULL DEFAULT FALSE'):
+                app.logger.info('Migração: coluna two_factor_enabled adicionada em usuarios.')
+        except (OperationalError, Exception):
+            db.session.rollback()
+            try:
+                _adicionar_coluna_se_ausente('usuarios', 'two_factor_enabled', 'BOOLEAN DEFAULT 0')
+            except Exception as e2:
+                db.session.rollback()
+                app.logger.error(f"Migração two_factor_enabled (usuarios) falhou: {e2}")
+        # Migração: tabela de dispositivos confiáveis (2FA)
+        try:
+            from models import DispositivoConfiavel as _DC
+            _DC.__table__.create(bind=db.engine, checkfirst=True)
+            db.session.commit()
+            app.logger.info("Migração: tabela dispositivos_confiaveis verificada/criada com sucesso.")
+        except Exception as e:
+            db.session.rollback()
+            app.logger.error(f"Migração dispositivos_confiaveis falhou: {e}")
         # Migração: tabela de inscrições Web Push
         try:
             PushSubscription.__table__.create(bind=db.engine, checkfirst=True)

@@ -409,7 +409,7 @@
 <section class="mb-6">
     <h3 class="text-xs font-semibold text-gray-400 dark:text-gray-400 uppercase tracking-wider mb-3">Empresas Faturadoras</h3>
     <div class="grid grid-cols-1 md:grid-cols-3 gap-4 sortable-grid">
-        {% for faturamento in faturadoras %}
+        {% for faturamento in faturadoras|default([]) %}
             {% set _paleta = _cores_fornecedor[loop.index0 % _cores_fornecedor|length] %}
             {{ card_faturamento_empresa(
                 faturamento,
@@ -419,20 +419,6 @@
                 faturamento.nome|lower,
                 'Detalhamento: ' ~ faturamento.nome
             ) }}
-        {% endfor %}
-
-        {% for faturamento in faturamentos_dinamicos|default([]) %}
-            {% if (faturamento.faturamento or 0) > 0 %}
-            {% set _paleta = _cores_fornecedor[(faturadoras|length + loop.index0) % _cores_fornecedor|length] %}
-            {{ card_faturamento_empresa(
-                faturamento,
-                _paleta,
-                'Faturamento ' ~ faturamento.nome,
-                'card-fornecedor-' ~ faturamento.nome|lower|replace(' ', '-'),
-                faturamento.nome|lower,
-                'Detalhamento: ' ~ faturamento.nome
-            ) }}
-            {% endif %}
         {% endfor %}
 
         {% if avulsas_info.total and avulsas_info.total > 0 %}
@@ -459,6 +445,20 @@
             </div>
         </div>
         {% endif %}
+
+        {% for faturamento in faturamentos_dinamicos|default([]) %}
+            {% if (faturamento.faturamento or 0) > 0 %}
+            {% set _paleta = _cores_fornecedor[((faturadoras|default([]))|length + loop.index0) % _cores_fornecedor|length] %}
+            {{ card_faturamento_empresa(
+                faturamento,
+                _paleta,
+                'Faturamento ' ~ faturamento.nome,
+                'card-fornecedor-' ~ faturamento.nome|lower|replace(' ', '-'),
+                faturamento.nome|lower,
+                'Detalhamento: ' ~ faturamento.nome
+            ) }}
+            {% endif %}
+        {% endfor %}
     </div>
 </section>
 {% endif %}

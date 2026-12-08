@@ -45,6 +45,8 @@
             <h2 class="text-lg font-semibold text-gray-800 dark:text-white mb-4 flex items-center">
                 <i data-lucide="log-in" class="w-5 h-5 mr-2 text-emerald-600 dark:text-emerald-400"></i>Entrar
             </h2>
+
+            {# ── Etapa 1: usuário + senha ── #}
             <form id="form-login" method="POST" action="/login" class="space-y-4" autocomplete="on">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                 <input type="hidden" name="next" value="{{ request.args.get('next', '') }}">
@@ -59,6 +61,7 @@
                            spellcheck="false"
                            required
                            autofocus
+                           maxlength="80"
                            class="w-full px-4 py-2.5 border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-sm dark:bg-gray-700 dark:text-white dark:placeholder-gray-400"
                            placeholder="Digite seu usuário">
                 </div>
@@ -70,6 +73,7 @@
                                id="password"
                                autocomplete="current-password"
                                required
+                               maxlength="128"
                                placeholder="Digite sua senha"
                                class="w-full border border-gray-300 dark:border-gray-600 rounded-lg p-2.5 focus:ring-emerald-500 focus:border-emerald-500 pr-10 dark:bg-gray-700 dark:text-white dark:placeholder-gray-400">
                         <button type="button" onclick="togglePasswordVisibility()" class="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 dark:text-gray-500 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors">
@@ -87,6 +91,39 @@
                     <i data-lucide="log-in" class="w-4 h-4 mr-2"></i>Entrar
                 </button>
             </form>
+
+            {# ── Etapa 2: código Google Authenticator (oculto por padrão) ── #}
+            <div id="bloco-2fa" class="hidden space-y-4">
+                <div class="flex items-center gap-2 mb-2">
+                    <i data-lucide="shield-check" class="w-5 h-5 text-emerald-500"></i>
+                    <p class="text-sm font-semibold text-gray-800 dark:text-white">Verificação em Dois Fatores</p>
+                </div>
+                <p class="text-xs text-gray-500 dark:text-gray-400">Abra o Google Authenticator e informe o código de 6 dígitos para a conta <strong>Sistema Menino do Alho</strong>.</p>
+                <div>
+                    <label for="codigo-2fa" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Código de verificação</label>
+                    <input type="text"
+                           id="codigo-2fa"
+                           inputmode="numeric"
+                           autocomplete="one-time-code"
+                           maxlength="6"
+                           pattern="\d{6}"
+                           placeholder="000000"
+                           class="w-full px-4 py-2.5 text-center tracking-widest text-xl border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 dark:bg-gray-700 dark:text-white dark:placeholder-gray-400">
+                </div>
+                <label class="flex items-center gap-2 cursor-pointer select-none">
+                    <input type="checkbox" id="confiar-dispositivo-2fa" class="w-4 h-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500">
+                    <span class="text-xs text-gray-600 dark:text-gray-300">Você confia neste computador? <span class="text-gray-400">(Não pedir código novamente por 30 dias)</span></span>
+                </label>
+                <button type="button" id="btn-confirmar-2fa"
+                        class="w-full bg-emerald-700 text-white py-2.5 rounded-xl hover:bg-emerald-600 transition font-medium flex items-center justify-center">
+                    <i data-lucide="shield-check" class="w-4 h-4 mr-2"></i>Verificar e Entrar
+                </button>
+                <button type="button" id="btn-voltar-login"
+                        class="w-full text-sm text-gray-500 dark:text-gray-400 hover:text-emerald-600 dark:hover:text-emerald-400 py-1 transition">
+                    ← Voltar ao login
+                </button>
+            </div>
+
             <div id="bloco-faceid" class="hidden mt-4">
                 <div class="relative my-3">
                     <div class="absolute inset-0 flex items-center" aria-hidden="true">
@@ -362,7 +399,7 @@
             jsonParsed = false;
         }
 
-        if (response.ok && data.success) {
+        if (response.ok && (data.success || data.requires_2fa)) {
             return data;
         }
 
@@ -503,6 +540,157 @@
             });
         }
 
+        // ── Lógica do bloco 2FA ──────────────────────────────────────────
+        var bloco2fa = document.getElementById('bloco-2fa');
+        var blocoFaceId = document.getElementById('bloco-faceid');
+        var btnConfirmar2fa = document.getElementById('btn-confirmar-2fa');
+        var btnVoltar = document.getElementById('btn-voltar-login');
+        var campo2fa = document.getElementById('codigo-2fa');
+        var checkConfiavel = document.getElementById('confiar-dispositivo-2fa');
+
+        function mostrarEtapa2FA() {
+            formLogin.classList.add('hidden');
+            if (blocoFaceId) blocoFaceId.classList.add('hidden');
+            if (bloco2fa) {
+                bloco2fa.classList.remove('hidden');
+                if (campo2fa) { campo2fa.value = ''; campo2fa.focus(); }
+                if (typeof lucide !== 'undefined') lucide.createIcons();
+            }
+        }
+
+        function voltarEtapa1() {
+            if (bloco2fa) bloco2fa.classList.add('hidden');
+            formLogin.classList.remove('hidden');
+            checarBiometriaDisponivel();
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+        }
+
+        if (btnVoltar) {
+            btnVoltar.addEventListener('click', voltarEtapa1);
+        }
+
+        // Aceita "Enter" no campo do código
+        if (campo2fa) {
+            campo2fa.addEventListener('keydown', function(e) {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (btnConfirmar2fa) btnConfirmar2fa.click();
+                }
+                // Permite apenas dígitos
+                if (!/[\d\b\t]/.test(e.key) && !e.ctrlKey && !e.metaKey) {
+                    e.preventDefault();
+                }
+            });
+        }
+
+        async function enviar2FA() {
+            var codigo = campo2fa ? campo2fa.value.trim() : '';
+            var confiar = checkConfiavel ? checkConfiavel.checked : false;
+
+            if (!codigo || codigo.length !== 6) {
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({
+                        title: 'Código inválido',
+                        text: 'Digite os 6 dígitos do Google Authenticator.',
+                        icon: 'warning',
+                        background: '#1e293b',
+                        color: '#f8fafc',
+                        confirmButtonColor: '#10b981',
+                        confirmButtonText: 'OK',
+                    });
+                }
+                if (campo2fa) campo2fa.focus();
+                return;
+            }
+
+            var textoOrig2fa = btnConfirmar2fa ? btnConfirmar2fa.innerHTML : '';
+            if (btnConfirmar2fa) {
+                btnConfirmar2fa.disabled = true;
+                btnConfirmar2fa.innerHTML = '<span class="animate-spin inline-block mr-2">🔄</span> Verificando...';
+            }
+
+            try {
+                var response = await fetchComTimeout(
+                    '/login/verificar-2fa',
+                    {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-Requested-With': 'XMLHttpRequest',
+                            'X-CSRFToken': getCsrfToken(),
+                        },
+                        body: JSON.stringify({ codigo: codigo, confiar_dispositivo: confiar }),
+                        credentials: 'include',
+                    },
+                    15000
+                );
+
+                var data = {};
+                try { data = await response.json(); } catch (e) {}
+
+                if (response.ok && data.success) {
+                    if (window.MeninoAlhoAuth && typeof window.MeninoAlhoAuth.persistirSessao === 'function') {
+                        window.MeninoAlhoAuth.persistirSessao(data);
+                    }
+                    var destino = data.redirect_url || '/vendas';
+                    if (window.MeninoAlhoNavigation && typeof window.MeninoAlhoNavigation.navigate === 'function') {
+                        window.MeninoAlhoNavigation.navigate(destino);
+                    } else {
+                        window.location.href = destino;
+                    }
+                    return;
+                }
+
+                var msgErr = (data && data.error) || 'Código incorreto ou sessão expirada.';
+                if (response.status === 429) {
+                    msgErr = 'Muitas tentativas. Aguarde 5 minutos e faça login novamente.';
+                    voltarEtapa1();
+                }
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({
+                        title: 'Falha na Verificação',
+                        text: msgErr,
+                        icon: 'error',
+                        background: '#1e293b',
+                        color: '#f8fafc',
+                        confirmButtonColor: '#10b981',
+                        confirmButtonText: 'Tentar Novamente',
+                    }).then(function() {
+                        if (campo2fa) { campo2fa.value = ''; campo2fa.focus(); }
+                    });
+                } else {
+                    alert(msgErr);
+                    if (campo2fa) { campo2fa.value = ''; campo2fa.focus(); }
+                }
+            } catch (err) {
+                var msgNet = mensagemErroLogin(err) || 'Erro de conexão. Tente novamente.';
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({
+                        title: 'Erro',
+                        text: msgNet,
+                        icon: 'error',
+                        background: '#1e293b',
+                        color: '#f8fafc',
+                        confirmButtonColor: '#10b981',
+                        confirmButtonText: 'OK',
+                    });
+                } else {
+                    alert(msgNet);
+                }
+            } finally {
+                if (btnConfirmar2fa) {
+                    btnConfirmar2fa.disabled = false;
+                    btnConfirmar2fa.innerHTML = textoOrig2fa || '<i data-lucide="shield-check" class="w-4 h-4 mr-2"></i>Verificar e Entrar';
+                    if (typeof lucide !== 'undefined') lucide.createIcons();
+                }
+            }
+        }
+
+        if (btnConfirmar2fa) {
+            btnConfirmar2fa.addEventListener('click', enviar2FA);
+        }
+
         formLogin.addEventListener('submit', async function(e) {
             e.preventDefault();
             e.stopPropagation();
@@ -521,6 +709,13 @@
 
             try {
                 var data = await executarLoginComCredenciais(username, password);
+
+                // ── Requer 2FA ──
+                if (data && data.requires_2fa) {
+                    mostrarEtapa2FA();
+                    return;
+                }
+
                 await salvarCredenciaisBiometria(username, password);
                 redirecionarAposLogin(data);
             } catch (error) {
