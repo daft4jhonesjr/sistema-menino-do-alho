@@ -66,6 +66,19 @@
 .z-\[80\] { z-index: 80; }
 .z-\[100\] { z-index: 100; }
 
+/* Pilha de alertas: fixa no canto direito, acima do rodapé, sem esticar na largura da tela. */
+#alertas-sistema-container {
+  position: fixed;
+  left: auto;
+  right: 1.5rem;
+  z-index: 80;
+  width: min(24rem, calc(100vw - 3rem));
+  max-width: min(24rem, calc(100vw - 3rem));
+  bottom: calc(var(--site-fixed-footer-height, 5.5rem) + 0.75rem);
+  overflow: visible;
+  pointer-events: auto;
+}
+
 /* Visualizador de PDF embutido (modal global). */
 .z-\[99999\] { z-index: 99999; }
 .h-\[92vh\] { height: 92vh; height: 92dvh; }
