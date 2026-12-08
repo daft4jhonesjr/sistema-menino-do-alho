@@ -60,7 +60,7 @@
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                             <input type="hidden" name="ids" value="{{ e.ids|join(',') }}"/>
                             {% if status == 'PENDENTE' %}
-                            <button type="submit" class="text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 text-sm font-medium">Marcar como Entregue</button>
+                            <button type="submit" class="text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 text-sm font-medium" data-cliente="{{ e.cliente_nome }}">Marcar como Entregue</button>
                             {% else %}
                             <button type="submit" class="text-amber-600 hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-300 text-sm font-medium">Reverter</button>
                             {% endif %}
@@ -123,7 +123,7 @@
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                     <input type="hidden" name="ids" value="{{ e.ids|join(',') }}"/>
                     {% if status == 'PENDENTE' %}
-                    <button type="submit" class="px-3 py-1.5 rounded-lg text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors">Marcar como Entregue</button>
+                    <button type="submit" class="px-3 py-1.5 rounded-lg text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors" data-cliente="{{ e.cliente_nome }}">Marcar como Entregue</button>
                     {% else %}
                     <button type="submit" class="px-3 py-1.5 rounded-lg text-sm font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors">Reverter</button>
                     {% endif %}
@@ -626,7 +626,7 @@ document.addEventListener('DOMContentLoaded', function() {
             + '  <form method="post" action="/logistica/toggle/' + encodeURIComponent(vendaRef) + '?status=' + encodeURIComponent(status) + '" class="inline form-swal-confirm" data-title="' + escapeHtml(confirmarTitle) + '" data-message="' + escapeHtml(confirmarMsg) + '" data-confirm-text="' + escapeHtml(confirmarBtnTxt) + '" data-cliente="' + escapeHtml(e.cliente_nome || '') + '" data-caixas="' + escapeHtml(caixasPedido) + '" data-ids="' + escapeHtml(idsRaw) + '">'
             + '    <input type="hidden" name="csrf_token" value="' + escapeHtml(csrfToken) + '"/>'
             + '    <input type="hidden" name="ids" value="' + escapeHtml(idsRaw) + '"/>'
-            + '    <button type="submit" class="' + acaoClasse + ' text-sm font-medium">' + acaoTexto + '</button>'
+            + '    <button type="submit" class="' + acaoClasse + ' text-sm font-medium" data-cliente="' + escapeHtml(e.cliente_nome || '') + '">' + acaoTexto + '</button>'
             + '  </form>'
             + '</td>';
         return tr;
@@ -654,8 +654,8 @@ document.addEventListener('DOMContentLoaded', function() {
             : 'Deseja reverter este pedido para PENDENTE?';
         var confirmarBtnTxt = status === 'PENDENTE' ? 'Sim, marcar como entregue' : 'Sim, reverter';
         var btnAcaoHtml = status === 'PENDENTE'
-            ? '<button type="submit" class="px-3 py-1.5 rounded-lg text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors">Marcar como Entregue</button>'
-            : '<button type="submit" class="px-3 py-1.5 rounded-lg text-sm font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors">Reverter</button>';
+            ? '<button type="submit" class="px-3 py-1.5 rounded-lg text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors" data-cliente="' + escapeHtml(e.cliente_nome || '') + '">Marcar como Entregue</button>'
+            : '<button type="submit" class="px-3 py-1.5 rounded-lg text-sm font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors" data-cliente="' + escapeHtml(e.cliente_nome || '') + '">Reverter</button>';
 
         card.setAttribute('data-ids', idsRaw);
         card.innerHTML = ''
@@ -1285,6 +1285,15 @@ document.addEventListener('DOMContentLoaded', function() {
     _restaurarRotaOtimizadaSeAtiva();
 });
 
+function _escapeHtmlSwal(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 /* ── Handler delegado para forms com class="form-swal-confirm" ────────── */
 document.addEventListener('submit', function(e) {
     const form = e.target;
@@ -1293,14 +1302,27 @@ document.addEventListener('submit', function(e) {
 
     e.preventDefault();
 
-    Swal.fire(Object.assign(_swalBase(), {
-        title:             form.dataset.title   || 'Confirmar?',
-        text:              form.dataset.message || 'Deseja continuar?',
+    var submitBtn = form.querySelector('button[type="submit"]');
+    var nomeCliente = (
+        (submitBtn && submitBtn.getAttribute('data-cliente'))
+        || form.getAttribute('data-cliente')
+        || ''
+    ).trim() || 'este pedido';
+    var tituloConfirmacao = form.dataset.title || 'Confirmar?';
+    var swalOpts = {
+        title:             tituloConfirmacao,
         icon:              'question',
         showCancelButton:  true,
         confirmButtonText: form.dataset.confirmText || 'Confirmar',
         cancelButtonText:  'Cancelar',
-    })).then(async function(result) {
+    };
+    if (tituloConfirmacao.toLowerCase().indexOf('confirmar entrega') !== -1) {
+        swalOpts.html = 'Deseja marcar o pedido de <strong>' + _escapeHtmlSwal(nomeCliente) + '</strong> como ENTREGUE?';
+    } else {
+        swalOpts.text = form.dataset.message || 'Deseja continuar?';
+    }
+
+    Swal.fire(Object.assign(_swalBase(), swalOpts)).then(async function(result) {
         if (result.isConfirmed) {
             var titulo = (form.dataset.title || '').toLowerCase();
             if (titulo.indexOf('confirmar entrega') !== -1) {
