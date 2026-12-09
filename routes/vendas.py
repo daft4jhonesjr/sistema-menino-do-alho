@@ -4261,7 +4261,11 @@ def recibo_venda_pdf(id):
 
     response = make_response(pdf_bytes)
     response.headers['Content-Type'] = 'application/pdf'
-    response.headers['Content-Disposition'] = f'attachment; filename="{nome_arquivo}"'
+    # ?inline=1 abre no visualizador nativo (Safari iOS). Sem o parâmetro,
+    # o download (attachment) segue o fluxo de anexo no WhatsApp.
+    inline = request.args.get('inline', '').strip().lower() in ('1', 'true', 'yes', 'sim')
+    disposicao = 'inline' if inline else 'attachment'
+    response.headers['Content-Disposition'] = f'{disposicao}; filename="{nome_arquivo}"'
     return response
 
 

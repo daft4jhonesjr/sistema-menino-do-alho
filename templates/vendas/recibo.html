@@ -218,11 +218,14 @@
             }
 
             /* ── Container principal: bloco simples, sem flex nem altura fixa ──
-               A altura fixa + flex + min-height:0 colapsa o conteúdo no Safari. */
+               A altura fixa + flex + min-height:0 colapsa o conteúdo no Safari.
+               height/overflow explícitos evitam a prévia em branco no WebKit iOS. */
             .container.recibo-a4-sheet {
                 display: block !important;
                 width: 100% !important;
                 max-width: none !important;
+                height: auto !important;
+                overflow: visible !important;
                 margin: 0 !important;
                 padding: 0 !important;
             }
@@ -329,28 +332,60 @@
         }
 
         @media screen {
-            /* Botão visível e fixo no canto superior direito */
+            /* Ações fixas no topo — ocultas na impressão via .no-print */
             .no-print {
-                display: block;
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
                 position: fixed;
                 top: 20px;
                 right: 20px;
                 z-index: 1000;
             }
 
+            .btn-print,
+            .btn-pdf {
+                padding: 10px 20px;
+                border-radius: 5px;
+                font-size: 14pt;
+                font-weight: bold;
+                text-align: center;
+                text-decoration: none;
+                line-height: 1.2;
+            }
+
             .btn-print {
                 background: #047857;
                 color: #fff;
-                padding: 10px 20px;
                 border: none;
-                border-radius: 5px;
                 cursor: pointer;
-                font-size: 14pt;
-                font-weight: bold;
             }
 
             .btn-print:hover {
                 background: #065f46;
+            }
+
+            /* Fallback de PDF: só no celular. No desktop o diálogo web basta. */
+            .btn-pdf {
+                display: none;
+                background: #fff;
+                color: #047857;
+                border: 2px solid #047857;
+            }
+        }
+
+        @media screen and (max-width: 768px) {
+            .no-print {
+                left: 12px;
+                right: 12px;
+                top: max(12px, env(safe-area-inset-top));
+            }
+
+            .btn-print,
+            .btn-pdf {
+                display: block;
+                width: 100%;
+                min-height: 44px;
             }
         }
     </style>
@@ -441,11 +476,17 @@
     </div>
 {% endmacro %}
 
-    {# ── Barra de ações — oculta em @media print via .no-print ── #}
-    <div class="no-print">
+    {# ── Barra de ações — oculta em @media print via .no-print / .print-hidden ── #}
+    <div class="no-print print-hidden">
         <button type="button" class="btn-print" onclick="window.print()">
             🖨️ Imprimir / Reimprimir
         </button>
+        <a class="btn-pdf print-hidden"
+           href="{{ url_for('vendas.recibo_venda_pdf', id=venda_base.id, inline=1) }}"
+           target="_blank"
+           rel="noopener noreferrer">
+            Abrir PDF
+        </a>
     </div>
 
     {# ── Conteúdo do recibo: 1ª via + linha de corte + 2ª via ── #}
@@ -463,25 +504,17 @@
 
     <script>
         /**
-         * ── Auto-impressão na primeira abertura da aba ──────────────────────
-         * A aba de recibo é aberta exclusivamente para imprimir.
-         * Usamos sessionStorage para não repetir o auto-print após o reload
-         * de restauração (evita loop infinito).
-         */
-        if (!sessionStorage.getItem('recibo_auto_printed')) {
-            sessionStorage.setItem('recibo_auto_printed', '1');
-            window.addEventListener('load', function () {
-                setTimeout(function () { window.print(); }, 400);
-            });
-        }
-
-        /**
-         * ── Correção do bug do Safari: tela branca após o diálogo fechar ───
-         * O Safari aplica @media print na página de fundo e NÃO restaura
-         * automaticamente o modo de tela quando o diálogo é descartado.
-         * Recarregar a página é a solução mais confiável e universal.
+         * Safari no desktop aplica @media print na página e às vezes não
+         * restaura o modo de tela quando o diálogo fecha. O reload corrige
+         * isso. No iOS o afterprint dispara cedo demais: recarregar cancela
+         * a prévia, então o reload fica só no desktop.
+         * window.print() em si fica apenas no onclick do botão, síncrono.
          */
         window.addEventListener('afterprint', function () {
+            var ua = navigator.userAgent || '';
+            var ios = /iP(hone|ad|od)/.test(ua)
+                || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+            if (ios) return;
             window.location.reload();
         });
     </script>
