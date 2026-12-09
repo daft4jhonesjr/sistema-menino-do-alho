@@ -83,6 +83,11 @@ from werkzeug.security import generate_password_hash, check_password_hash
 import pdfplumber
 import cloudinary
 import cloudinary.uploader
+from services.faturadora import (
+    identificar_faturadora_documento,
+    normalizar_empresa_faturadora,
+    resolver_candidatas_por_faturadora,
+)
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -491,6 +496,39 @@ def _normalizar_nf(s):
     if not digs:
         return ''
     return digs.lstrip('0') or '0'
+
+
+def _faturadora_para_vinculo(dados=None, nome_arquivo=None, documento=None):
+    """Nome curto da faturadora do documento, ou '' se não for seguro cravar.
+
+    Prefere o valor já resolvido no OCR (``empresa_faturadora``). Sem isso,
+    usa razão/emitente, nome do arquivo, CNPJ e a flag ``empresa_destak``.
+    """
+    dados = dados or {}
+    # Chave presente (mesmo vazia) significa que o OCR já olhou texto,
+    # arquivo e CNPJ. '' é "não identificado com segurança" — não reler
+    # só o nome do arquivo, senão um PDF ambíguo voltaria a cravar PATY.
+    if 'empresa_faturadora' in dados and dados.get('empresa_faturadora') is not None:
+        return normalizar_empresa_faturadora(dados.get('empresa_faturadora'))
+    razao = dados.get('razao_social')
+    cnpj = dados.get('cnpj')
+    if documento is not None:
+        if not razao:
+            razao = getattr(documento, 'razao_social', None)
+        if not cnpj:
+            cnpj = getattr(documento, 'cnpj', None)
+        if not nome_arquivo:
+            nome_arquivo = (
+                getattr(documento, 'caminho_arquivo', None)
+                or getattr(documento, 'url_arquivo', None)
+            )
+    return identificar_faturadora_documento(
+        razao_social=razao,
+        nome_arquivo=nome_arquivo,
+        cnpj=cnpj,
+        empresa_destak=dados.get('empresa_destak'),
+        texto=dados.get('texto'),
+    )
 
 
 def _nf_match(doc_norm, venda_norm):
@@ -1764,12 +1802,20 @@ def _processar_pdf(caminho_arquivo, tipo_documento):
                 ),
             )
 
+        empresa_destak = _detectar_empresa_destak(texto_completo)
         resultado = {
             'cnpj': cnpj,
             'numero_nf': numero_nf,
             'razao_social': razao,
             'data_vencimento': _extrair_data_vencimento(texto_completo, debug_paty=debug_vencimento),
-            'empresa_destak': _detectar_empresa_destak(texto_completo),
+            'empresa_destak': empresa_destak,
+            'empresa_faturadora': identificar_faturadora_documento(
+                texto=texto_completo,
+                razao_social=razao,
+                nome_arquivo=nome_arquivo,
+                cnpj=cnpj,
+                empresa_destak=empresa_destak,
+            ),
             'valor_boleto': valor,
             'apenas_emissor': apenas_emissor,
             'itens': itens,
@@ -2040,6 +2086,8 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                                     dados_extraidos[campo] = dados_pdf.get(campo)
                             if 'empresa_destak' in dados_pdf:
                                 dados_extraidos['empresa_destak'] = dados_pdf['empresa_destak']
+                            if 'empresa_faturadora' in dados_pdf:
+                                dados_extraidos['empresa_faturadora'] = dados_pdf.get('empresa_faturadora') or ''
                             db.session.flush()
                         except Exception:
                             app.logger.warning(
@@ -2071,10 +2119,14 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                     continue
                 # documento será criado abaixo no bloco try
             
-            # Vínculo 100% automático APENAS por NF (normalizada, sem zeros à esquerda). NF é a única chave.
+            # Vínculo automático por NF + empresa faturadora, dentro do tenant.
+            # Sem faturadora identificada e com a mesma NF em empresas diferentes,
+            # o documento fica pendente (não cruza PATY com DESTAK).
             venda_id = None
             venda_match = None
-            _vendas_extras = []   # filiais extras na mesma NF (transferência multi-filial)
+            _vendas_extras = []   # filiais extras na mesma NF e faturadora (máx. 3)
+            _bloqueio_faturadora = False
+            _fat_doc = ''
             nf = dados_extraidos.get('numero_nf')
             # LOG DETALHADO: Início da análise
             _log_detalhado(f"\n{'='*80}")
@@ -2109,7 +2161,27 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                             nf_venda_norm = _normalizar_nf(str(v.nf))
                             if nf_venda_norm == nf_limpa:
                                 vendas_candidatas.append(v)
-                    
+
+                    _fat_doc = _faturadora_para_vinculo(
+                        dados_extraidos, nome_arquivo=arquivo, documento=documento,
+                    )
+                    _antes_fat = len(vendas_candidatas)
+                    vendas_candidatas, _amb_fat, _msg_fat = resolver_candidatas_por_faturadora(
+                        vendas_candidatas, _fat_doc,
+                    )
+                    if _fat_doc:
+                        _log_detalhado(
+                            f"Faturadora do documento: '{_fat_doc}'. "
+                            f"Vendas com a mesma NF e faturadora: {len(vendas_candidatas)} "
+                            f"(antes do filtro: {_antes_fat})."
+                        )
+                    if _amb_fat or (_msg_fat and not vendas_candidatas):
+                        _bloqueio_faturadora = True
+                        _log_detalhado(f"⚠️ {_msg_fat}")
+                        app.logger.warning("[vinculo-faturadora] %s: %s", arquivo, _msg_fat)
+                        resultado['mensagens'].append(f"⚠️ {_msg_fat}")
+                        vendas_candidatas = []
+
                     # Log das variantes tentadas (para debug)
                     variants = [nf_limpa, 'NF-' + nf_limpa, 'NF' + nf_limpa, 'NF ' + nf_limpa]
                     for pad in (4, 5, 6, 7, 8, 9):
@@ -2206,44 +2278,67 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                     _log_detalhado(f"\n--- Resultado da Filtragem: {len(vendas_validas)} venda(s) válida(s) encontrada(s) ---")
                     if len(vendas_validas) == 1:
                         venda_match = vendas_validas[0]
-                        venda_id = vendas_validas[0].id
                         cliente_nome = venda_match.cliente.nome_cliente
-
-                        _log_detalhado(f"✅ VENDA ÚNICA ENCONTRADA: ID={venda_id}, Cliente='{cliente_nome}', NF='{venda_match.nf}'")
-
-                        # Verificar conflito de empresa (se aplicável) - DESABILITADO: vínculo apenas por NF
-                        empresa_doc_bool = dados_extraidos.get('empresa_destak', False)
-                        empresa_doc_nome = 'DESTAK' if empresa_doc_bool else 'PATY'
-                        empresa_venda = venda_match.empresa_faturadora
-                        if empresa_venda:
-                            empresa_venda_upper = empresa_venda.upper()
-                            empresa_doc_upper = empresa_doc_nome.upper()
-                            if empresa_doc_upper != empresa_venda_upper:
-                                mensagem_conflito = f"Achei a NF {nf_str}, mas ela pertence à empresa {empresa_venda} e o {tipo.lower()} lido é da {empresa_doc_nome}. VINCULANDO MESMO ASSIM (override por NF)."
-                                app.logger.warning(f"DEBUG: ⚠️ CONFLITO DE EMPRESA DETECTADO MAS IGNORADO: {mensagem_conflito}")
-                                resultado['mensagens'].append(f"⚠️ {mensagem_conflito}")
-                                app.logger.warning("DEBUG: ⚠️ SOBRESCREVENDO apesar do conflito de empresa (NF é a única chave)")
-
-                        app.logger.debug(f"DEBUG: ✅ VÍNCULO AUTOMÁTICO FORÇADO (SOBRESCRITA): NF '{nf_limpa}' → Venda {venda_id} (Cliente: {cliente_nome})")
+                        fat_venda = normalizar_empresa_faturadora(venda_match.empresa_faturadora)
+                        if _fat_doc and fat_venda != _fat_doc:
+                            _bloqueio_faturadora = True
+                            venda_match = None
+                            venda_id = None
+                            mensagem_conflito = (
+                                f"NF {nf_str} encontrada na venda {vendas_validas[0].id} "
+                                f"(faturadora {fat_venda or 'SEM FATURADORA'}), mas o documento "
+                                f"é da faturadora {_fat_doc}. Vínculo automático recusado."
+                            )
+                            _log_detalhado(f"⚠️ {mensagem_conflito}")
+                            app.logger.warning("[vinculo-faturadora] %s", mensagem_conflito)
+                            resultado['mensagens'].append(f"⚠️ {mensagem_conflito}")
+                        else:
+                            venda_id = venda_match.id
+                            _log_detalhado(
+                                f"✅ VENDA ÚNICA ENCONTRADA: ID={venda_id}, Cliente='{cliente_nome}', "
+                                f"NF='{venda_match.nf}', faturadora='{fat_venda or 'SEM FATURADORA'}'"
+                            )
+                            app.logger.debug(
+                                f"DEBUG: ✅ VÍNCULO AUTOMÁTICO: NF '{nf_limpa}' faturadora "
+                                f"'{fat_venda or 'SEM FATURADORA'}' → Venda {venda_id} (Cliente: {cliente_nome})"
+                            )
                     elif 2 <= len(vendas_validas) <= 3:
-                        # TRANSFERÊNCIA: mesma NF dividida entre filiais (máx. 3 pedidos).
-                        # Vincula o boleto/NF a todos os pedidos do grupo automaticamente.
-                        venda_match = vendas_validas[0]
-                        venda_id = vendas_validas[0].id
-                        _vendas_extras = vendas_validas[1:]
-                        clientes_lista = [v.cliente.nome_cliente for v in vendas_validas]
-                        _log_detalhado(
-                            f"🔀 TRANSFERÊNCIA DETECTADA: {len(vendas_validas)} vendas com NF '{nf_limpa}'. "
-                            f"Vinculando a todos. Clientes: {', '.join(clientes_lista)}"
-                        )
-                        resultado['mensagens'].append(
-                            f"🔀 NF {nf_str}: transferência entre {len(vendas_validas)} filiais. "
-                            f"Documento vinculado a: {', '.join(clientes_lista)}."
-                        )
-                        app.logger.debug(
-                            f"DEBUG: 🔀 TRANSFERÊNCIA NF '{nf_limpa}': "
-                            f"primária={venda_id}, extras={[v.id for v in _vendas_extras]}"
-                        )
+                        # TRANSFERÊNCIA: mesma NF e mesma faturadora, até 3 pedidos.
+                        _fats_grupo = {
+                            normalizar_empresa_faturadora(v.empresa_faturadora)
+                            for v in vendas_validas
+                        }
+                        if len(_fats_grupo) != 1:
+                            _bloqueio_faturadora = True
+                            venda_match = None
+                            venda_id = None
+                            _msg_grupo = (
+                                f"NF {nf_str} aparece em faturadoras diferentes "
+                                f"({', '.join(sorted((f or 'SEM FATURADORA') for f in _fats_grupo))}). "
+                                f"Vínculo automático não realizado."
+                            )
+                            _log_detalhado(f"⚠️ {_msg_grupo}")
+                            app.logger.warning("[vinculo-faturadora] %s", _msg_grupo)
+                            resultado['mensagens'].append(f"⚠️ {_msg_grupo}")
+                        else:
+                            venda_match = vendas_validas[0]
+                            venda_id = vendas_validas[0].id
+                            _vendas_extras = vendas_validas[1:]
+                            _fat_grupo = next(iter(_fats_grupo)) or 'SEM FATURADORA'
+                            clientes_lista = [v.cliente.nome_cliente for v in vendas_validas]
+                            _log_detalhado(
+                                f"🔀 TRANSFERÊNCIA DETECTADA: {len(vendas_validas)} vendas com NF '{nf_limpa}' "
+                                f"e faturadora '{_fat_grupo}'. "
+                                f"Vinculando a todos. Clientes: {', '.join(clientes_lista)}"
+                            )
+                            resultado['mensagens'].append(
+                                f"🔀 NF {nf_str} ({_fat_grupo}): transferência entre {len(vendas_validas)} filiais. "
+                                f"Documento vinculado a: {', '.join(clientes_lista)}."
+                            )
+                            app.logger.debug(
+                                f"DEBUG: 🔀 TRANSFERÊNCIA NF '{nf_limpa}' faturadora '{_fat_grupo}': "
+                                f"primária={venda_id}, extras={[v.id for v in _vendas_extras]}"
+                            )
                     elif len(vendas_validas) > 3:
                         # Mais de 3 — ambiguidade real, exige seleção manual.
                         _log_detalhado(
@@ -2261,30 +2356,36 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                         venda_match = None
                         venda_id = None
                     else:
-                        _log_detalhado(f"❌ NENHUMA VENDA VÁLIDA ENCONTRADA para NF '{nf_limpa}'")
-                        # Verificar se há vendas com documento já vinculado
-                        vendas_com_doc = []
-                        for v in vendas_candidatas:
-                            nf_venda_raw = v.nf or ''
-                            nf_venda_norm = _normalizar_nf(str(nf_venda_raw))
-                            if nf_venda_norm == nf_limpa:
-                                vendas_com_doc.append(v)
-                        
-                        if vendas_com_doc:
-                            v_com_doc = vendas_com_doc[0]
-                            caminho_doc = (v_com_doc.caminho_boleto if tipo == 'BOLETO' else v_com_doc.caminho_nf) or ''
-                            doc_existente = Documento.query.filter_by(caminho_arquivo=caminho_doc).first() if caminho_doc else None
-                            if doc_existente:
-                                mensagem_diag = f"Não vinculei a NF {nf_str} porque a venda ID {v_com_doc.id} já aponta para um documento (ID {doc_existente.id}). Se o ícone não aparece, esse vínculo pode estar órfão ou quebrado."
-                            else:
-                                mensagem_diag = f"Não vinculei a NF {nf_str} porque a venda ID {v_com_doc.id} já tem um documento vinculado, mas o documento não existe mais no banco de dados (vínculo órfão)."
-                            _log_detalhado(f"DEBUG: ⚠️ DOCUMENTO JÁ VINCULADO: {mensagem_diag}")
-                            resultado['mensagens'].append(f"ℹ️ {mensagem_diag}")
+                        if _bloqueio_faturadora:
+                            _log_detalhado(
+                                "Vínculo automático suspenso pela empresa faturadora. "
+                                "Documento permanece pendente para vínculo manual."
+                            )
                         else:
-                            # NF foi lida mas não existe venda correspondente
-                            mensagem_erro = f"Erro: NF {nf_str} lida, mas esta venda não foi importada na planilha. Verifique se você já importou a planilha de vendas deste período."
-                            _log_detalhado(f"DEBUG: ⚠️ NF '{nf_limpa}' não encontrada em nenhuma venda.")
-                            resultado['mensagens'].append(f"⚠️ {mensagem_erro}")
+                            _log_detalhado(f"❌ NENHUMA VENDA VÁLIDA ENCONTRADA para NF '{nf_limpa}'")
+                            # Verificar se há vendas com documento já vinculado
+                            vendas_com_doc = []
+                            for v in vendas_candidatas:
+                                nf_venda_raw = v.nf or ''
+                                nf_venda_norm = _normalizar_nf(str(nf_venda_raw))
+                                if nf_venda_norm == nf_limpa:
+                                    vendas_com_doc.append(v)
+
+                            if vendas_com_doc:
+                                v_com_doc = vendas_com_doc[0]
+                                caminho_doc = (v_com_doc.caminho_boleto if tipo == 'BOLETO' else v_com_doc.caminho_nf) or ''
+                                doc_existente = Documento.query.filter_by(caminho_arquivo=caminho_doc).first() if caminho_doc else None
+                                if doc_existente:
+                                    mensagem_diag = f"Não vinculei a NF {nf_str} porque a venda ID {v_com_doc.id} já aponta para um documento (ID {doc_existente.id}). Se o ícone não aparece, esse vínculo pode estar órfão ou quebrado."
+                                else:
+                                    mensagem_diag = f"Não vinculei a NF {nf_str} porque a venda ID {v_com_doc.id} já tem um documento vinculado, mas o documento não existe mais no banco de dados (vínculo órfão)."
+                                _log_detalhado(f"DEBUG: ⚠️ DOCUMENTO JÁ VINCULADO: {mensagem_diag}")
+                                resultado['mensagens'].append(f"ℹ️ {mensagem_diag}")
+                            else:
+                                # NF foi lida mas não existe venda correspondente
+                                mensagem_erro = f"Erro: NF {nf_str} lida, mas esta venda não foi importada na planilha. Verifique se você já importou a planilha de vendas deste período."
+                                _log_detalhado(f"DEBUG: ⚠️ NF '{nf_limpa}' não encontrada em nenhuma venda.")
+                                resultado['mensagens'].append(f"⚠️ {mensagem_erro}")
             
             # Cria ou atualiza registro no banco
             try:
@@ -2523,6 +2624,17 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                 v for v in _vendas_da_empresa(vendas_com_nf_cache, eid_doc)
                 if _nf_match(nf_doc_norm, _normalizar_nf(str(v.nf)))
             ]
+            _fat_p2 = _faturadora_para_vinculo(documento=doc_pendente)
+            vendas_validas_p2, _amb_p2, _msg_p2 = resolver_candidatas_por_faturadora(
+                vendas_validas_p2, _fat_p2,
+            )
+            if _amb_p2 or (_msg_p2 and not vendas_validas_p2):
+                app.logger.warning(
+                    "[vinculo-faturadora][P2] doc_id=%s: %s",
+                    doc_pendente.id, _msg_p2,
+                )
+                _log_detalhado(f"[P2] {_msg_p2} (doc {doc_pendente.id})")
+                continue
             vendas_validas_p2 = _deduplicar_vendas_por_pedido(vendas_validas_p2)
             if len(vendas_validas_p2) != 1:
                 continue  # Ambiguidade ou não encontrado → triagem manual
@@ -2692,22 +2804,30 @@ def _deduplicar_vendas_por_id(vendas):
 
 
 def _deduplicar_vendas_por_pedido(vendas):
-    """Deduplica vendas por pedido lógico (cliente + NF normalizada).
+    """Deduplica vendas por pedido lógico (cliente + NF + faturadora).
 
     Isso evita falsa ambiguidade quando um mesmo pedido possui múltiplos itens
-    e cada item vira uma linha na tabela de vendas.
+    e cada item vira uma linha na tabela de vendas. A faturadora entra na
+    chave para PATY e DESTAK com a mesma NF não colapsarem num pedido só.
     """
     unicas = {}
     for venda in _deduplicar_vendas_por_id(vendas):
         chave_nf = _normalizar_nf(str(getattr(venda, 'nf', '') or '').strip())
-        chave = (getattr(venda, 'cliente_id', None), chave_nf)
+        chave = (
+            getattr(venda, 'cliente_id', None),
+            chave_nf,
+            normalizar_empresa_faturadora(getattr(venda, 'empresa_faturadora', None)),
+        )
         unicas[chave] = venda
     return list(unicas.values())
 
 
 def _diagnosticar_vinculo_falhou(doc, vendas_com_nf_cache=None):
     """Diagnostica por que um documento não foi vinculado automaticamente.
-    Lógica simplificada: compara APENAS NF (normalizada, sem zeros à esquerda).
+
+    Compara NF normalizada e, quando dá para identificar o emitente, a
+    empresa faturadora. NF repetida em faturadoras diferentes sem emitente
+    seguro cai no cenário B (fila manual, sem auto-link).
     Retorna dict com: cenario ('A', 'B', 'C' ou None), mensagem, cliente_id, cliente_nome, nf_tentada."""
     if not doc or doc.venda_id is not None:
         return None
@@ -2741,8 +2861,19 @@ def _diagnosticar_vinculo_falhou(doc, vendas_com_nf_cache=None):
         nf_venda_norm = _normalizar_nf(str(v.nf))
         if _nf_match(nf_limpa, nf_venda_norm):
             vendas_validas.append(v)
+    _fat_diag = _faturadora_para_vinculo(documento=doc)
+    vendas_validas, _amb_diag, _msg_diag = resolver_candidatas_por_faturadora(
+        vendas_validas, _fat_diag,
+    )
+    if _amb_diag or (_msg_diag and not vendas_validas):
+        return {
+            'cenario': 'B',
+            'mensagem': _msg_diag,
+            'nf_tentada': nf_limpa,
+            'nf_lida': doc_nf,
+        }
     vendas_validas = _deduplicar_vendas_por_pedido(vendas_validas)
-    
+
     if len(vendas_validas) == 0:
         return {
             'cenario': 'C',
@@ -2900,14 +3031,32 @@ def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id
             if _caminho_venda_casa_com_paths(getattr(v, campo, None), paths):
                 return v
 
-    # 2) Mesma NF + caminho do tipo já preenchido na venda
+    # 2) Mesma NF + caminho do tipo já preenchido + mesma faturadora.
+    # Sem emitente identificado, não reconcilia se a NF existir em mais
+    # de uma faturadora (o PDF ficaria preso na venda errada e sairia da fila).
     if not nf_doc:
         return None
+    fat_doc = identificar_faturadora_documento(
+        razao_social=getattr(doc, 'razao_social', None),
+        nome_arquivo=(getattr(doc, 'caminho_arquivo', None) or getattr(doc, 'url_arquivo', None)),
+        cnpj=getattr(doc, 'cnpj', None),
+    )
+
+    def _aceita_faturadora(venda_cand, chaves):
+        fat_v = normalizar_empresa_faturadora(getattr(venda_cand, 'empresa_faturadora', None))
+        if fat_doc:
+            return fat_doc == fat_v
+        return len(chaves) <= 1
+
+    chaves_nf = set()
+    for v in candidatas:
+        if _nf_match(nf_doc, _normalizar_nf(str(getattr(v, 'nf', None) or ''))):
+            chaves_nf.add(normalizar_empresa_faturadora(getattr(v, 'empresa_faturadora', None)))
     for v in candidatas:
         caminho_v = (getattr(v, campo, None) or '').strip()
         if not caminho_v:
             continue
-        if _nf_match(nf_doc, _normalizar_nf(str(v.nf or ''))):
+        if _nf_match(nf_doc, _normalizar_nf(str(v.nf or ''))) and _aceita_faturadora(v, chaves_nf):
             return v
 
     # Fallback DB: cache pode não incluir a venda (limite 5000 / ordem indefinida)
@@ -2919,17 +3068,47 @@ def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id
         col != '',
     )
     q_nf = _escopo_empresa_query_venda(q_nf, eid)
+    encontradas = []
     for v in q_nf.limit(8000).all():
         caminho_v = (getattr(v, campo, None) or '').strip()
         if not caminho_v:
             continue
         if _nf_match(nf_doc, _normalizar_nf(str(v.nf or ''))):
+            chaves_nf.add(normalizar_empresa_faturadora(getattr(v, 'empresa_faturadora', None)))
+            encontradas.append(v)
+    for v in encontradas:
+        if _aceita_faturadora(v, chaves_nf):
             return v
     return None
 
 
+def _nf_tem_faturadoras_divergentes(empresa_id, nf_norm):
+    """True se, no tenant, a NF normalizada aparece em mais de uma faturadora."""
+    if not nf_norm:
+        return False
+    q = db.session.query(Venda.nf, Venda.empresa_faturadora).filter(
+        Venda.nf.isnot(None),
+        Venda.nf != '',
+        Venda.nf != '-',
+    )
+    if empresa_id is not None:
+        q = q.filter(Venda.empresa_id == empresa_id)
+    chaves = set()
+    for nf, fat in q.all():
+        if not _nf_match(nf_norm, _normalizar_nf(str(nf or ''))):
+            continue
+        chaves.add(normalizar_empresa_faturadora(fat))
+        if len(chaves) > 1:
+            return True
+    return False
+
+
 def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numero_nf=None):
     """Preenche ``Documento.venda_id`` em órfãos da mesma empresa/tipo/NF/path.
+
+    O match por caminho é o arquivo em si. O match só por NF exige a mesma
+    empresa faturadora; se o emitente não foi identificado e a NF existe em
+    faturadoras diferentes, o órfão permanece na fila.
 
     Deve ser chamado sempre que ``venda.caminho_nf`` ou ``venda.caminho_boleto``
     for preenchido (vínculo manual, upload, clone, auto-link), **antes** do
@@ -2954,6 +3133,15 @@ def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numer
         q = q.filter(or_(Documento.empresa_id == eid, Documento.empresa_id.is_(None)))
 
     path_set = {path} if path else set()
+    fat_venda = normalizar_empresa_faturadora(getattr(venda, 'empresa_faturadora', None))
+    conflito_nf = None
+
+    def _ha_conflito_nf():
+        nonlocal conflito_nf
+        if conflito_nf is None:
+            conflito_nf = _nf_tem_faturadoras_divergentes(eid, nf_ref)
+        return conflito_nf
+
     atualizados = 0
     for doc in q.all():
         match = False
@@ -2962,6 +3150,25 @@ def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numer
         elif nf_ref:
             nf_doc = _nf_do_documento(doc)
             if nf_doc and _nf_match(nf_doc, nf_ref):
+                fat_doc = identificar_faturadora_documento(
+                    razao_social=getattr(doc, 'razao_social', None),
+                    nome_arquivo=(getattr(doc, 'caminho_arquivo', None) or getattr(doc, 'url_arquivo', None)),
+                    cnpj=getattr(doc, 'cnpj', None),
+                )
+                if fat_doc and fat_doc != fat_venda:
+                    app.logger.warning(
+                        "[vinculo-faturadora] Doc %s (NF %s, faturadora %s) não sincronizado "
+                        "com a venda %s (faturadora %s).",
+                        doc.id, nf_ref, fat_doc, venda.id, fat_venda or 'SEM FATURADORA',
+                    )
+                    continue
+                if not fat_doc and _ha_conflito_nf():
+                    app.logger.warning(
+                        "[vinculo-faturadora] Doc %s NF %s sem faturadora identificada e a nota "
+                        "existe em mais de uma faturadora. Mantido na fila (venda %s).",
+                        doc.id, nf_ref, venda.id,
+                    )
+                    continue
                 match = True
         if not match:
             continue
@@ -3171,12 +3378,22 @@ def _auto_vincular_documentos_pendentes_por_nf(user_id=None):
                 nf_venda = _normalizar_nf(str(venda.nf or '').strip())
                 if _nf_match(nf_doc, nf_venda):
                     vendas_candidatas.append(venda)
+            fat_auto = _faturadora_para_vinculo(documento=doc)
+            vendas_candidatas, amb_auto, msg_auto = resolver_candidatas_por_faturadora(
+                vendas_candidatas, fat_auto,
+            )
+            if amb_auto or (msg_auto and not vendas_candidatas):
+                app.logger.warning(
+                    "[vinculo-faturadora][auto] doc_id=%s: %s",
+                    getattr(doc, 'id', '?'), msg_auto,
+                )
+                continue
             vendas_candidatas = _deduplicar_vendas_por_pedido(vendas_candidatas)
             if len(vendas_candidatas) != 1:
                 continue
             venda_match = vendas_candidatas[0]
 
-            # Sem bloqueios adicionais: apenas vincula este documento à venda encontrada.
+            # NF + faturadora já filtradas: vincula este documento à venda encontrada.
             doc.venda_id = venda_match.id
             if not doc.empresa_id:
                 doc.empresa_id = venda_match.empresa_id
@@ -6162,10 +6379,12 @@ def handle_server_error(e):
 # Movê-los para um blueprint quebraria os imports de processamento.
 # ============================================================
 def _vendas_do_pedido(venda):
-    """Retorna todas as vendas do mesmo pedido (Cliente+NF+Data ou Cliente+Data se CNPJ 0).
+    """Retorna as vendas do mesmo pedido (Cliente+NF+Data ou Cliente+Data se CNPJ 0).
 
     Multi-tenant: filtra pelo empresa_id da propria venda (preserva funcionamento
     em scripts que passam uma venda ja carregada fora do request context).
+    Também exige a mesma empresa faturadora normalizada, para uma NF 7804 da
+    DESTAK não carregar as linhas da PATY (mesmo cliente e mesma data).
     """
     cliente_id = venda.cliente_id
     cnpj_cliente = venda.cliente.cnpj or ''
@@ -6190,7 +6409,22 @@ def _vendas_do_pedido(venda):
             query = query.filter(Venda.nf == nf_pedido)
         else:
             query = query.filter((Venda.nf.is_(None)) | (Venda.nf == ''))
-    return query.all()
+    fat = normalizar_empresa_faturadora(getattr(venda, 'empresa_faturadora', None))
+    linhas = query.all()
+    mesmas = [
+        v for v in linhas
+        if normalizar_empresa_faturadora(getattr(v, 'empresa_faturadora', None)) == fat
+    ]
+    if len(mesmas) != len(linhas):
+        app.logger.info(
+            "[pedido-faturadora] Venda %s: %s linha(s) de outra faturadora "
+            "fora do pedido (NF %s, faturadora %s).",
+            getattr(venda, 'id', None),
+            len(linhas) - len(mesmas),
+            nf_pedido,
+            fat or 'SEM FATURADORA',
+        )
+    return mesmas
 
 
 def _apagar_lancamentos_caixa_por_vendas(vendas):

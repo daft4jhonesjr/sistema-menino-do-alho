@@ -4,10 +4,11 @@ Estas funções são **inerentemente cross-blueprint** — usadas por
 ``vendas``, ``documentos`` (vincular boleto/NF) e processamento global
 (``_auto_vincular_documentos_pendentes_por_nf`` no scheduler).
 
-* ``_vendas_do_pedido(venda)`` — agrupa todas as vendas do mesmo pedido
-  identificado por (cliente, NF, data) ou (cliente, data) para
-  consumidor final. Usado para aplicar uma operação em massa em todos
-  os itens do mesmo pedido (excluir, estornar, reabrir).
+* ``_vendas_do_pedido(venda)`` — agrupa as vendas do mesmo pedido
+  identificado por (cliente, NF, data, empresa faturadora) ou
+  (cliente, data, empresa faturadora) para consumidor final. Usado
+  para aplicar uma operação em massa nos itens do mesmo pedido
+  (excluir, estornar, reabrir) sem cruzar PATY e DESTAK.
 * ``_apagar_lancamentos_caixa_por_vendas(vendas)`` — varre o livro
   caixa e remove os lançamentos de ENTRADA cuja descrição contém o
   marcador ``Venda #<id>`` para qualquer ``venda`` da lista. Mantém

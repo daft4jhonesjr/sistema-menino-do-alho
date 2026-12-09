@@ -85,6 +85,12 @@ from services.config_helpers import (
 from services.query_utils import filtro_ano_data_venda
 from services.files_utils import _deletar_cloudinary_seguro
 from services.pendencia_documental import texto_pendencia_documental
+from services.faturadora import (
+    identificar_faturadora_documento,
+    montar_chaves_transferencia,
+    nf_digitos,
+    normalizar_empresa_faturadora,
+)
 from services.vendas_services import (
     _vendas_do_pedido, _apagar_lancamentos_caixa_por_vendas,
     _produto_com_lock,
@@ -1328,12 +1334,13 @@ def listar_vendas():
         cnpj_cliente = venda.cliente.cnpj or ''
         is_consumidor_final = cnpj_cliente in ('0', '00000000000000', '')
         data_venda_normalizada = venda.data_venda.date() if hasattr(venda.data_venda, 'date') else venda.data_venda
+        _fat_norm = normalizar_empresa_faturadora(venda.empresa_faturadora)
         if is_consumidor_final:
             avulso_norm = str(getattr(venda, 'cliente_avulso', '') or '').strip().upper()
-            pedido_key = (venda.cliente_id, data_venda_normalizada, avulso_norm)
+            pedido_key = (venda.cliente_id, data_venda_normalizada, avulso_norm, _fat_norm)
         else:
             nf_normalizada = str(venda.nf).strip() if venda.nf else ''
-            pedido_key = (venda.cliente_id, nf_normalizada, data_venda_normalizada)
+            pedido_key = (venda.cliente_id, nf_normalizada, data_venda_normalizada, _fat_norm)
 
         if pedido_key not in pedidos_dict:
             pedidos_dict[pedido_key] = {
@@ -1585,40 +1592,39 @@ def listar_vendas():
     if filtro_vencidos:
         pedidos_agrupados = [p for p in pedidos_agrupados if p.get('is_vencido_para_abatimento')]
 
-    # Transferência: NF compartilhada entre pedidos (mesmo em dias diferentes).
-    # Conta pedidos distintos (cliente + data), não linhas de item, para não
-    # marcar um único pedido multi-produto como transferência.
-    def _nf_digits(nf_val: str) -> str:
-        s = (nf_val or '').strip()
-        return re.sub(r'\D', '', s) or s
-
-    _pedido_chave_nf = func.concat(Venda.cliente_id, '|', func.date(Venda.data_venda))
-    _nfs_multi_rows = (
-        db.session.query(Venda.nf)
+    # Transferência: par (NF, empresa faturadora) compartilhado entre pedidos
+    # do mesmo tenant. NF 7804 da DESTAK não herda tag nem boleto da PATY.
+    # Conta pedidos distintos (cliente + data), não linhas de item.
+    # A herança de boleto abaixo é a sincronização de transferências
+    # (não há rota /api/vendas/sincronizar_transferencias).
+    _rows_nf_fat = (
+        db.session.query(
+            Venda.nf,
+            Venda.empresa_faturadora,
+            Venda.cliente_id,
+            Venda.data_venda,
+        )
         .filter(
             Venda.empresa_id == empresa_id_atual(),
             Venda.nf.isnot(None),
             Venda.nf != '',
             Venda.nf != '-',
         )
-        .group_by(Venda.nf)
-        .having(func.count(func.distinct(_pedido_chave_nf)) > 1)
         .all()
     )
-    nfs_multiplas = {(nf or '').strip() for (nf,) in _nfs_multi_rows if (nf or '').strip()}
-    nfs_multiplas_norm = {_nf_digits(nf) for nf in nfs_multiplas if _nf_digits(nf)}
+    chaves_transferencia = montar_chaves_transferencia(_rows_nf_fat)
+    # O template usa ``pedido.is_transferencia``. Este conjunto não é mais
+    # a lista crua de NFs (isso recolocava a tag só pelo número).
+    nfs_multiplas = {f'{nk}|{fk}' for nk, fk in chaves_transferencia}
 
     _nf_grupos: dict = {}
     for _p in pedidos_agrupados:
         _nf = (_p.get('nf') or '').strip()
-        _nf_key = _nf_digits(_nf) if _nf and _nf != '-' else ''
-        _p['is_transferencia'] = bool(
-            _nf
-            and _nf != '-'
-            and (_nf in nfs_multiplas or (_nf_key and _nf_key in nfs_multiplas_norm))
-        )
+        _nf_key = nf_digitos(_nf) if _nf and _nf != '-' else ''
+        _fat_key = normalizar_empresa_faturadora(_p.get('empresa_faturadora'))
+        _p['is_transferencia'] = bool(_nf_key and (_nf_key, _fat_key) in chaves_transferencia)
         if _p['is_transferencia'] and _nf_key:
-            _nf_grupos.setdefault(_nf_key, []).append(_p)
+            _nf_grupos.setdefault((_nf_key, _fat_key), []).append(_p)
 
     houve_alteracao_transferencia = False
     for _grupo in _nf_grupos.values():
@@ -3871,7 +3877,11 @@ def excluir_venda(id):
         else:
             query = query.filter((Venda.nf.is_(None)) | (Venda.nf == ''))
 
-    vendas_do_pedido = query.all()
+    _fat_excluir = normalizar_empresa_faturadora(venda.empresa_faturadora)
+    vendas_do_pedido = [
+        v for v in query.all()
+        if normalizar_empresa_faturadora(v.empresa_faturadora) == _fat_excluir
+    ]
 
     try:
         # 1) Coletar alvos Cloudinary sem I/O de rede (libera locks depois do commit).
@@ -4398,6 +4408,26 @@ def _documento_existe_para_caminho(caminho):
     ).limit(1).first() is not None
 
 
+def _documento_serve_faturadora(doc, fat_atual, conflito_fat):
+    """True se o PDF pode ser copiado para uma venda desta faturadora.
+
+    Venda dona do arquivo manda. Sem dono, usa emitente/arquivo. Sem
+    emitente e com a NF em mais de uma faturadora, recusa.
+    """
+    if getattr(doc, 'venda_id', None):
+        dona = query_tenant(Venda).filter_by(id=doc.venda_id).first()
+        if dona is not None:
+            return normalizar_empresa_faturadora(dona.empresa_faturadora) == fat_atual
+    fat_doc = identificar_faturadora_documento(
+        razao_social=getattr(doc, 'razao_social', None),
+        nome_arquivo=(getattr(doc, 'caminho_arquivo', None) or getattr(doc, 'url_arquivo', None)),
+        cnpj=getattr(doc, 'cnpj', None),
+    )
+    if fat_doc:
+        return fat_doc == fat_atual
+    return not conflito_fat
+
+
 def _precisa_clonar_caminho(caminho):
     """Precisa clonar se estiver em branco OU for caminho órfão (sem Documento).
 
@@ -4412,6 +4442,9 @@ def _precisa_clonar_caminho(caminho):
 @vendas_bp.route('/api/vendas/<int:id>/clonar_documentos', methods=['POST'])
 def clonar_documentos_por_nf(id):
     """Copia ``caminho_nf`` / ``caminho_boleto`` de outra venda com a mesma NF.
+
+    Exige a mesma empresa faturadora (e o mesmo tenant, via ``query_tenant``).
+    NF 7804 da DESTAK não copia o PDF da PATY.
 
     Campos reais no modelo: ``caminho_nf`` e ``caminho_boleto``
     (não existem ``arquivo_nf`` / ``arquivo_boleto``).
@@ -4462,7 +4495,16 @@ def clonar_documentos_por_nf(id):
         .order_by(desc(Venda.id))
         .all()
     )
-    outras_vendas = [v for v in candidatas if _nf_chave_doc(v.nf) == nf_chave]
+    _fat_atual = normalizar_empresa_faturadora(venda_atual.empresa_faturadora)
+    mesmo_nf = [v for v in candidatas if _nf_chave_doc(v.nf) == nf_chave]
+    conflito_fat = any(
+        normalizar_empresa_faturadora(v.empresa_faturadora) != _fat_atual
+        for v in mesmo_nf
+    )
+    outras_vendas = [
+        v for v in mesmo_nf
+        if normalizar_empresa_faturadora(v.empresa_faturadora) == _fat_atual
+    ]
 
     cn_fonte = None
     cb_fonte = None
@@ -4505,6 +4547,8 @@ def clonar_documentos_por_nf(id):
         for doc in docs_candidatos:
             if _nf_chave_doc(doc.numero_nf) != nf_chave:
                 continue
+            if not _documento_serve_faturadora(doc, _fat_atual, conflito_fat):
+                continue
             caminho_doc = (doc.url_arquivo or doc.caminho_arquivo or '').strip()
             if not caminho_doc:
                 continue
@@ -4527,12 +4571,14 @@ def clonar_documentos_por_nf(id):
             'success': False,
             'status': 'warning',
             'mensagem': (
-                f'Nenhum arquivo de NF ou Boleto encontrado para a nota {nf_raw!r}. '
-                f'Verifique se outro pedido com esta NF já possui documentos anexados.'
+                f'Nenhum arquivo de NF ou Boleto encontrado para a nota {nf_raw!r}'
+                f' da faturadora {_fat_atual or "sem faturadora"}. '
+                f'Verifique se outro pedido desta mesma faturadora já possui documentos anexados.'
             ),
             'error': (
-                f'Nenhum arquivo de NF ou Boleto encontrado para a nota {nf_raw!r}. '
-                f'Verifique se outro pedido com esta NF já possui documentos anexados.'
+                f'Nenhum arquivo de NF ou Boleto encontrado para a nota {nf_raw!r}'
+                f' da faturadora {_fat_atual or "sem faturadora"}. '
+                f'Verifique se outro pedido desta mesma faturadora já possui documentos anexados.'
             ),
         }), 400
 
@@ -4541,7 +4587,7 @@ def clonar_documentos_por_nf(id):
     if venda_atual.id not in ids_alvos:
         alvos.insert(0, venda_atual)
 
-    # Cascata: inclui outras vendas do tenant com a mesma NF.
+    # Cascata: outras vendas do tenant com a mesma NF e a mesma faturadora.
     for outra in outras_vendas:
         if outra.id in ids_alvos:
             continue

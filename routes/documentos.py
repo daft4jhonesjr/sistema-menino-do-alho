@@ -88,6 +88,7 @@ from services.pdf_embed import (
 )
 from services.files_utils import _deletar_cloudinary_seguro
 from services.vendas_services import _vendas_do_pedido
+from services.faturadora import normalizar_empresa_faturadora
 from services.documentos_services import (
     _processar_documento, _processar_pdf,
     _processar_documentos_pendentes,
@@ -1787,9 +1788,12 @@ def vincular_documento_venda(id):
             else:
                 vv.caminho_nf = path
 
-        # Cascata por NF: replica o arquivo em TODAS as outras vendas
-        # do tenant com o mesmo número de NF (campo ainda vazio).
+        # Cascata por NF + empresa faturadora: replica o arquivo nas outras
+        # vendas do tenant com o mesmo número e a mesma faturadora
+        # (campo ainda vazio). NF igual de outra faturadora fica de fora.
         nf_venda = (venda.nf or '').strip()
+        fat_origem = normalizar_empresa_faturadora(venda.empresa_faturadora)
+        ignoradas_faturadora = 0
         if nf_venda and nf_venda != '-':
             nf_digits = re.sub(r'\D', '', nf_venda) or nf_venda
             candidatas = (
@@ -1810,6 +1814,9 @@ def vincular_documento_venda(id):
                 nf_outra_key = re.sub(r'\D', '', nf_outra) or nf_outra
                 if nf_outra_key != nf_digits:
                     continue
+                if normalizar_empresa_faturadora(outra.empresa_faturadora) != fat_origem:
+                    ignoradas_faturadora += 1
+                    continue
                 if is_boleto:
                     if not (outra.caminho_boleto or '').strip():
                         outra.caminho_boleto = path
@@ -1818,6 +1825,15 @@ def vincular_documento_venda(id):
                 else:
                     if not (outra.caminho_nf or '').strip():
                         outra.caminho_nf = path
+
+        if ignoradas_faturadora:
+            current_app.logger.info(
+                "[vincular_documento_venda] NF %s: %s venda(s) ignorada(s) "
+                "por empresa faturadora diferente de '%s'.",
+                nf_venda,
+                ignoradas_faturadora,
+                fat_origem or 'SEM FATURADORA',
+            )
 
         _sincronizar_documentos_pendentes_apos_vinculo(
             venda,
