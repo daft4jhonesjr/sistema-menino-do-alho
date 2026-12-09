@@ -344,7 +344,8 @@
             }
 
             .btn-print,
-            .btn-pdf {
+            .btn-pdf,
+            .btn-voltar {
                 padding: 10px 20px;
                 border-radius: 5px;
                 font-size: 14pt;
@@ -372,17 +373,36 @@
                 color: #047857;
                 border: 2px solid #047857;
             }
+
+            .btn-voltar {
+                display: block;
+                background: #f3f4f6;
+                color: #1f2937;
+                border: 1px solid #d1d5db;
+                font-size: 12pt;
+                font-weight: 600;
+                cursor: pointer;
+            }
+
+            .btn-voltar:hover {
+                background: #e5e7eb;
+            }
         }
 
         @media screen and (max-width: 768px) {
+            /* Fluxo normal: os botões empurram a logo para baixo em vez de cobri-la. */
             .no-print {
-                left: 12px;
-                right: 12px;
-                top: max(12px, env(safe-area-inset-top));
+                position: static;
+                left: auto;
+                right: auto;
+                top: auto;
+                z-index: auto;
+                margin: max(12px, env(safe-area-inset-top)) 12px 24px;
             }
 
             .btn-print,
-            .btn-pdf {
+            .btn-pdf,
+            .btn-voltar {
                 display: block;
                 width: 100%;
                 min-height: 44px;
@@ -487,6 +507,11 @@
            rel="noopener noreferrer">
             Abrir PDF
         </a>
+        <a class="btn-voltar print-hidden"
+           href="{{ url_for('vendas.listar_vendas') }}"
+           onclick="return voltarParaOSite(event)">
+            ← Voltar para o site
+        </a>
     </div>
 
     {# ── Conteúdo do recibo: 1ª via + linha de corte + 2ª via ── #}
@@ -517,6 +542,23 @@
             if (ios) return;
             window.location.reload();
         });
+
+        function voltarParaOSite(event) {
+            var mesmoSite = false;
+            try {
+                if (document.referrer) {
+                    mesmoSite = new URL(document.referrer).origin === window.location.origin;
+                }
+            } catch (e) {
+                mesmoSite = false;
+            }
+            if (window.history.length > 1 && mesmoSite) {
+                if (event && event.preventDefault) event.preventDefault();
+                window.history.back();
+                return false;
+            }
+            return true;
+        }
     </script>
 
 </body>
