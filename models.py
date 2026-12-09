@@ -467,6 +467,8 @@ class Fornecedor(db.Model):
         nome: Nome fantasia único.
         razao_social: Razão social.
         cnpj: CNPJ opcional.
+        modelo_operacao: ESTOQUE (entrada e saída física) ou PEDIDO
+            (somente saída, sem entrada física). Padrão: ESTOQUE.
     """
 
     __tablename__ = "fornecedores"
@@ -488,6 +490,13 @@ class Fornecedor(db.Model):
     razao_social = db.Column(db.String(150), nullable=True)
     cnpj = db.Column(db.String(20), nullable=True)
     endereco = db.Column(db.String(255), nullable=True)
+    # ESTOQUE = entrada e saída física; PEDIDO = somente saída, sem entrada.
+    modelo_operacao = db.Column(
+        db.String(20),
+        nullable=False,
+        default='ESTOQUE',
+        server_default='ESTOQUE',
+    )
 
     empresa = db.relationship('Empresa', backref=db.backref('fornecedores', lazy='dynamic'))
     tipos_produtos = db.relationship('TipoProduto', secondary=fornecedor_tipo_assoc, backref='fornecedores')

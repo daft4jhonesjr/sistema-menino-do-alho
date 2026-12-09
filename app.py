@@ -5280,10 +5280,6 @@ def popular_fornecedores_iniciais():
 if not os.environ.get('SKIP_DB_BOOTSTRAP'):
     with app.app_context():
         db.create_all()
-        try:
-            popular_fornecedores_iniciais()
-        except Exception:
-            db.session.rollback()
         inspector = inspect(db.engine)
         colunas_cache = {}
 
@@ -5302,6 +5298,34 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
             # Atualiza cache local após alteração
             colunas_cache[nome_tabela].add(nome_coluna)
             return True
+
+        # Migração: modo de operação do fornecedor (ESTOQUE / PEDIDO).
+        # Fornecedores já existentes ficam como ESTOQUE para não mudar o fluxo atual.
+        try:
+            try:
+                _adicionar_coluna_se_ausente(
+                    'fornecedores',
+                    'modelo_operacao',
+                    "VARCHAR(20) NOT NULL DEFAULT 'ESTOQUE'",
+                )
+            except (OperationalError, Exception):
+                db.session.rollback()
+                _adicionar_coluna_se_ausente(
+                    'fornecedores',
+                    'modelo_operacao',
+                    "VARCHAR(20) DEFAULT 'ESTOQUE'",
+                )
+            db.session.execute(text(
+                "UPDATE fornecedores SET modelo_operacao = 'ESTOQUE' "
+                "WHERE modelo_operacao IS NULL OR TRIM(modelo_operacao) = ''"
+            ))
+            db.session.commit()
+        except (OperationalError, Exception):
+            db.session.rollback()
+        try:
+            popular_fornecedores_iniciais()
+        except Exception:
+            db.session.rollback()
 
         try:
             _adicionar_coluna_se_ausente('produtos', 'preco_venda_alvo', 'NUMERIC(10,2)')

@@ -810,13 +810,47 @@ def _normalizar_cnpj_fornecedor(valor):
     return sanitizado or None
 
 
+_MODELOS_OPERACAO_FORNECEDOR = frozenset({'ESTOQUE', 'PEDIDO'})
+
+
+def _valor_requisicao(nome):
+    """Lê um campo escalar do JSON ou do formulário."""
+    if request.is_json:
+        data = request.get_json(silent=True) or {}
+        if isinstance(data, dict) and nome in data:
+            return data.get(nome)
+    return request.form.get(nome)
+
+
+def _normalizar_modelo_operacao(valor):
+    """Aceita apenas ESTOQUE ou PEDIDO. Vazio ou inválido vira ESTOQUE."""
+    bruto = str(valor or '').strip().upper()
+    if bruto in _MODELOS_OPERACAO_FORNECEDOR:
+        return bruto
+    return 'ESTOQUE'
+
+
+def _lista_requisicao(nome):
+    """Lê uma lista de formulário ou um array JSON."""
+    if request.is_json:
+        data = request.get_json(silent=True) or {}
+        raw = data.get(nome) if isinstance(data, dict) else None
+        if raw is None:
+            return []
+        if isinstance(raw, (list, tuple)):
+            return list(raw)
+        return [raw]
+    return request.form.getlist(nome)
+
+
 @produtos_bp.route('/fornecedores/novo', methods=['POST'])
 def novo_fornecedor():
-    nome = str(request.form.get('nome') or '').strip().upper()
-    razao_social = str(request.form.get('razao_social') or '').strip().upper() or None
-    cnpj = _normalizar_cnpj_fornecedor(request.form.get('cnpj'))
-    endereco = str(request.form.get('endereco') or '').strip() or None
-    tipos_ids_raw = request.form.getlist('tipos_produtos')
+    nome = str(_valor_requisicao('nome') or '').strip().upper()
+    razao_social = str(_valor_requisicao('razao_social') or '').strip().upper() or None
+    cnpj = _normalizar_cnpj_fornecedor(_valor_requisicao('cnpj'))
+    endereco = str(_valor_requisicao('endereco') or '').strip() or None
+    modelo_operacao = _normalizar_modelo_operacao(_valor_requisicao('modelo_operacao'))
+    tipos_ids_raw = _lista_requisicao('tipos_produtos')
     tipos_ids = []
     for tid in tipos_ids_raw:
         try:
@@ -834,7 +868,14 @@ def novo_fornecedor():
         return redirect(url_for('produtos.listar_produtos'))
 
     try:
-        fornecedor = Fornecedor(nome=nome, razao_social=razao_social, cnpj=cnpj, endereco=endereco, empresa_id=empresa_id_atual())
+        fornecedor = Fornecedor(
+            nome=nome,
+            razao_social=razao_social,
+            cnpj=cnpj,
+            endereco=endereco,
+            modelo_operacao=modelo_operacao,
+            empresa_id=empresa_id_atual(),
+        )
         fornecedor.tipos_produtos = tipos_selecionados
         db.session.add(fornecedor)
         db.session.commit()
@@ -852,11 +893,12 @@ def novo_fornecedor():
 @produtos_bp.route('/fornecedores/<int:id>/editar', methods=['POST'])
 def editar_fornecedor(id):
     fornecedor = query_tenant(Fornecedor).filter_by(id=id).first_or_404()
-    nome = str(request.form.get('nome') or '').strip().upper()
-    razao_social = str(request.form.get('razao_social') or '').strip().upper() or None
-    cnpj = _normalizar_cnpj_fornecedor(request.form.get('cnpj'))
-    endereco = str(request.form.get('endereco') or '').strip() or None
-    tipos_ids_raw = request.form.getlist('tipos_produtos')
+    nome = str(_valor_requisicao('nome') or '').strip().upper()
+    razao_social = str(_valor_requisicao('razao_social') or '').strip().upper() or None
+    cnpj = _normalizar_cnpj_fornecedor(_valor_requisicao('cnpj'))
+    endereco = str(_valor_requisicao('endereco') or '').strip() or None
+    modelo_operacao = _normalizar_modelo_operacao(_valor_requisicao('modelo_operacao'))
+    tipos_ids_raw = _lista_requisicao('tipos_produtos')
     tipos_ids = []
     for tid in tipos_ids_raw:
         try:
@@ -882,6 +924,7 @@ def editar_fornecedor(id):
         fornecedor.razao_social = razao_social
         fornecedor.cnpj = cnpj
         fornecedor.endereco = endereco
+        fornecedor.modelo_operacao = modelo_operacao
         fornecedor.tipos_produtos = tipos_selecionados
         db.session.commit()
         flash('Fornecedor atualizado com sucesso!', 'success')
@@ -900,10 +943,11 @@ def editar_fornecedor(id):
 def editar_fornecedor_ajax(id):
     fornecedor = query_tenant(Fornecedor).filter_by(id=id).first_or_404()
     try:
-        novo_nome = str(request.form.get('nome') or '').strip().upper()
-        nova_razao = str(request.form.get('razao_social') or '').strip().upper() or None
-        novo_cnpj = _normalizar_cnpj_fornecedor(request.form.get('cnpj'))
-        tipos_ids_raw = request.form.getlist('tipos_produtos')
+        novo_nome = str(_valor_requisicao('nome') or '').strip().upper()
+        nova_razao = str(_valor_requisicao('razao_social') or '').strip().upper() or None
+        novo_cnpj = _normalizar_cnpj_fornecedor(_valor_requisicao('cnpj'))
+        modelo_operacao = _normalizar_modelo_operacao(_valor_requisicao('modelo_operacao'))
+        tipos_ids_raw = _lista_requisicao('tipos_produtos')
         tipos_ids = []
         for tid in tipos_ids_raw:
             try:
@@ -925,9 +969,14 @@ def editar_fornecedor_ajax(id):
         fornecedor.nome = novo_nome
         fornecedor.razao_social = nova_razao
         fornecedor.cnpj = novo_cnpj
+        fornecedor.modelo_operacao = modelo_operacao
         fornecedor.tipos_produtos = tipos_selecionados
         db.session.commit()
-        return jsonify({'success': True, 'tipos': [t.nome for t in tipos_selecionados]})
+        return jsonify({
+            'success': True,
+            'tipos': [t.nome for t in tipos_selecionados],
+            'modelo_operacao': fornecedor.modelo_operacao,
+        })
     except IntegrityError:
         db.session.rollback()
         return jsonify({'success': False, 'error': 'Já existe outro fornecedor com este nome nesta empresa.'}), 400

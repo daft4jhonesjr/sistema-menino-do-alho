@@ -781,6 +781,14 @@
         </div>
     </div>
 
+    {% macro badge_modelo_operacao(modo) -%}
+    {% if modo == 'PEDIDO' %}
+    <span class="fornecedor-modo-badge inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300" data-modo="PEDIDO">Pedido</span>
+    {% else %}
+    <span class="fornecedor-modo-badge inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300" data-modo="ESTOQUE">Estoque</span>
+    {% endif %}
+    {%- endmacro %}
+
     <div id="modal-lista-fornecedores" data-gaveta-painel="fornecedores" class="hidden flex-col flex-1 min-h-0" data-view-mode="list">
         <div class="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-4 min-w-0 bg-white dark:bg-slate-900">
             <button type="button" onclick="abrirModalNovoFornecedor()" class="w-full inline-flex justify-center items-center px-4 py-2.5 border border-transparent text-sm font-medium rounded-xl shadow-sm text-white bg-emerald-600 hover:bg-emerald-700 focus:outline-none">
@@ -824,13 +832,15 @@
                             <th class="px-4 py-3">Nome Fantasia</th>
                             <th class="px-4 py-3">Razão Social</th>
                             <th class="px-4 py-3">CNPJ</th>
+                            <th class="px-4 py-3">Modo</th>
                             <th class="px-4 py-3">Tipos</th>
                             <th class="px-4 py-3 text-right">Ações</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for fornecedor in fornecedores %}
-                        <tr class="border-b dark:border-slate-700 group transition-colors hover:bg-slate-50 dark:hover:bg-slate-700/50" data-fornecedor-id="{{ fornecedor.id }}">
+                        {% set modo = 'PEDIDO' if (fornecedor.modelo_operacao or '')|upper == 'PEDIDO' else 'ESTOQUE' %}
+                        <tr class="border-b dark:border-slate-700 group transition-colors hover:bg-slate-50 dark:hover:bg-slate-700/50" data-fornecedor-id="{{ fornecedor.id }}" data-modelo-operacao="{{ modo }}">
                             <td class="px-4 py-3">
                                 <span class="display-mode font-bold text-slate-800 dark:text-slate-200">{{ fornecedor.nome }}</span>
                                 <input
@@ -861,6 +871,17 @@
                                     maxlength="18"
                                     class="edit-mode hidden w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-2 py-1 text-sm focus:border-blue-500 focus:outline-none input-cnpj"
                                 >
+                            </td>
+                            <td class="px-4 py-3">
+                                <span class="display-mode fornecedor-modo-display">{{ badge_modelo_operacao(modo) }}</span>
+                                <select
+                                    name="modelo_operacao"
+                                    data-original="{{ modo }}"
+                                    class="edit-mode hidden w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                                >
+                                    <option value="ESTOQUE" {% if modo != 'PEDIDO' %}selected{% endif %}>Estoque (Entrada e saída física)</option>
+                                    <option value="PEDIDO" {% if modo == 'PEDIDO' %}selected{% endif %}>Somente Pedido (Apenas saída, sem entrada física)</option>
+                                </select>
                             </td>
                             <td class="px-4 py-3">
                                 <span class="display-mode text-slate-600 dark:text-slate-400 fornecedor-tipos-display">
@@ -919,7 +940,7 @@
                         </tr>
                         {% else %}
                         <tr>
-                            <td colspan="5" class="px-4 py-8 text-center text-slate-500">Nenhum fornecedor cadastrado no sistema.</td>
+                            <td colspan="6" class="px-4 py-8 text-center text-slate-500">Nenhum fornecedor cadastrado no sistema.</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -928,10 +949,14 @@
 
             <div id="fornecedores-view-cards" class="hidden space-y-3 transition-opacity duration-200" aria-hidden="true">
                 {% for fornecedor in fornecedores %}
-                <article class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-sm p-4 flex flex-col gap-3 min-w-0">
-                    <div class="min-w-0">
-                        <p class="text-[10px] uppercase tracking-wide text-slate-400 dark:text-slate-500 font-semibold mb-0.5">Nome Fantasia</p>
-                        <h4 class="font-bold text-base text-slate-800 dark:text-slate-100 break-words">{{ fornecedor.nome }}</h4>
+                {% set modo = 'PEDIDO' if (fornecedor.modelo_operacao or '')|upper == 'PEDIDO' else 'ESTOQUE' %}
+                <article class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-sm p-4 flex flex-col gap-3 min-w-0" data-fornecedor-id="{{ fornecedor.id }}" data-modelo-operacao="{{ modo }}">
+                    <div class="flex items-start justify-between gap-3 min-w-0">
+                        <div class="min-w-0">
+                            <p class="text-[10px] uppercase tracking-wide text-slate-400 dark:text-slate-500 font-semibold mb-0.5">Nome Fantasia</p>
+                            <h4 class="font-bold text-base text-slate-800 dark:text-slate-100 break-words">{{ fornecedor.nome }}</h4>
+                        </div>
+                        <div class="shrink-0 pt-0.5">{{ badge_modelo_operacao(modo) }}</div>
                     </div>
                     <div class="min-w-0">
                         <p class="text-[10px] uppercase tracking-wide text-slate-400 dark:text-slate-500 font-semibold mb-0.5">Razão Social</p>
@@ -990,7 +1015,7 @@
             <h3 class="font-bold text-lg">🏢 Novo Fornecedor</h3>
             <button type="button" onclick="fecharModalNovoFornecedor()" class="hover:text-slate-200">✖</button>
         </div>
-        <form action="{{ url_for('produtos.novo_fornecedor') }}" method="POST" class="p-6 space-y-4">
+        <form action="{{ url_for('produtos.novo_fornecedor') }}" method="POST" class="p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
             <div>
                 <label class="text-xs font-semibold text-slate-600 dark:text-slate-400">Nome Fantasia / Apelido *</label>
@@ -1008,6 +1033,25 @@
                 <label class="text-xs font-semibold text-slate-600 dark:text-slate-400">Endereço Completo</label>
                 <input type="text" name="endereco" class="w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-3 py-2 text-sm focus:border-emerald-500">
             </div>
+            <fieldset>
+                <legend class="text-xs font-semibold text-slate-600 dark:text-slate-400">Modo de Operação</legend>
+                <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <label class="flex items-start gap-2 rounded-lg border border-slate-200 dark:border-slate-600 p-3 cursor-pointer">
+                        <input type="radio" name="modelo_operacao" value="ESTOQUE" checked class="mt-0.5 text-emerald-600 focus:ring-emerald-500">
+                        <span class="text-xs text-slate-700 dark:text-slate-200">
+                            <strong class="block text-slate-800 dark:text-slate-100">Estoque (Entrada e saída física)</strong>
+                            Dá entrada no estoque e controla a saída.
+                        </span>
+                    </label>
+                    <label class="flex items-start gap-2 rounded-lg border border-slate-200 dark:border-slate-600 p-3 cursor-pointer">
+                        <input type="radio" name="modelo_operacao" value="PEDIDO" class="mt-0.5 text-sky-600 focus:ring-emerald-500">
+                        <span class="text-xs text-slate-700 dark:text-slate-200">
+                            <strong class="block text-slate-800 dark:text-slate-100">Somente Pedido (Apenas saída, sem entrada física)</strong>
+                            Não exige entrada física no estoque.
+                        </span>
+                    </label>
+                </div>
+            </fieldset>
             <div>
                 <label class="text-xs font-semibold text-slate-600 dark:text-slate-400">Tipos de Produto Fornecidos</label>
                 <div class="mt-2 grid grid-cols-2 gap-2 max-h-36 overflow-y-auto rounded-md border border-slate-200 dark:border-slate-700 p-3">
@@ -1202,6 +1246,8 @@ function editarTipoCadastrado(id, nomeAtual) {
 function abrirModalNovoFornecedor() {
     var modal = document.getElementById('modal-novo-fornecedor');
     if (!modal) return;
+    var radioEstoque = modal.querySelector('input[name="modelo_operacao"][value="ESTOQUE"]');
+    if (radioEstoque) radioEstoque.checked = true;
     modal.classList.remove('hidden');
     if (typeof travarFundo === 'function' && !gavetaAcoesEstaAberta()) travarFundo();
 }
@@ -3120,6 +3166,13 @@ document.addEventListener('DOMContentLoaded', function() {
     setFornecedoresViewMode('list');
 })();
 
+function htmlBadgeModoOperacao(modo) {
+    if (String(modo || '').toUpperCase() === 'PEDIDO') {
+        return '<span class="fornecedor-modo-badge inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300" data-modo="PEDIDO">Pedido</span>';
+    }
+    return '<span class="fornecedor-modo-badge inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300" data-modo="ESTOQUE">Estoque</span>';
+}
+
 function toggleLinhaEdicao(btnElement, editando) {
     var tr = btnElement.closest('tr');
     if (!tr) return;
@@ -3153,6 +3206,9 @@ function cancelarEdicaoLinha(btn) {
     tr.querySelectorAll('input.edit-mode').forEach(function(input) {
         input.value = input.dataset.original || '';
     });
+    tr.querySelectorAll('select.edit-mode').forEach(function(sel) {
+        sel.value = sel.dataset.original || 'ESTOQUE';
+    });
     tr.querySelectorAll('input[type="checkbox"][name="tipos_produtos"]').forEach(function(checkbox) {
         checkbox.checked = checkbox.dataset.originalChecked === '1';
     });
@@ -3164,10 +3220,14 @@ async function salvarEdicaoLinha(btn, id) {
     if (!tr) return;
 
     var inputs = tr.querySelectorAll('input.edit-mode');
+    var selects = tr.querySelectorAll('select.edit-mode');
     var checkboxesTipos = tr.querySelectorAll('input[type="checkbox"][name="tipos_produtos"]');
     var formData = new FormData();
     inputs.forEach(function(input) {
         formData.append(input.name, input.value);
+    });
+    selects.forEach(function(sel) {
+        formData.append(sel.name, sel.value);
     });
     checkboxesTipos.forEach(function(checkbox) {
         if (checkbox.checked) {
@@ -3209,6 +3269,22 @@ async function salvarEdicaoLinha(btn, id) {
             var tiposDisplay = tr.querySelector('.fornecedor-tipos-display');
             if (tiposDisplay) {
                 tiposDisplay.innerText = tiposSelecionados.length ? tiposSelecionados.join(', ') : '--';
+            }
+            var selModo = tr.querySelector('select[name="modelo_operacao"]');
+            var modoSalvo = String((data.modelo_operacao || (selModo && selModo.value) || 'ESTOQUE')).trim().toUpperCase();
+            if (modoSalvo !== 'PEDIDO') modoSalvo = 'ESTOQUE';
+            if (selModo) {
+                selModo.value = modoSalvo;
+                selModo.dataset.original = modoSalvo;
+            }
+            var modoDisplay = tr.querySelector('.fornecedor-modo-display');
+            if (modoDisplay) modoDisplay.innerHTML = htmlBadgeModoOperacao(modoSalvo);
+            tr.setAttribute('data-modelo-operacao', modoSalvo);
+            var card = document.querySelector('#fornecedores-view-cards article[data-fornecedor-id="' + id + '"]');
+            if (card) {
+                card.setAttribute('data-modelo-operacao', modoSalvo);
+                var cardBadge = card.querySelector('.fornecedor-modo-badge');
+                if (cardBadge) cardBadge.outerHTML = htmlBadgeModoOperacao(modoSalvo);
             }
             toggleLinhaEdicao(btn, false);
             tr.classList.add('bg-emerald-50', 'transition-all', 'duration-500');
