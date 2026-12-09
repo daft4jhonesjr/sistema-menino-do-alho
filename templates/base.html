@@ -3007,7 +3007,7 @@
 
     {% if alertas_sistema %}
     <!-- Alertas globais (Boletos, Radar, Logística): fora do <main>, canto inferior direito, acima do rodapé fixo -->
-    <div id="alertas-sistema-container" class="group pointer-events-auto fixed bottom-28 right-6 z-[80] w-[calc(100%-3rem)] max-w-sm sm:bottom-20" data-expanded="false" aria-expanded="false">
+    <div id="alertas-sistema-container" class="group pointer-events-auto fixed bottom-28 right-6 z-[80] w-[calc(100%-3rem)] max-w-sm sm:bottom-20 touch-pan-y" data-expanded="false" aria-expanded="false" style="touch-action: pan-y;">
         <div class="alertas-sistema-pilha flex w-full flex-col space-y-[-44px] transition-all duration-300 ease-out group-hover:space-y-3 group-data-[expanded=true]:space-y-3">
         {% for alerta in alertas_sistema %}
         <div id="{{ alerta.id }}" class="alerta-sistema-card hidden relative w-full pointer-events-auto rounded-lg border-l-4 bg-white shadow-lg transition-all duration-300 ease-out dark:bg-gray-800 {{ alerta.cor_border|default('border-red-500') }} {% if loop.index0 == 0 %}z-30{% elif loop.index0 == 1 %}z-20 scale-[0.985] group-hover:scale-100 group-data-[expanded=true]:scale-100{% else %}z-10 scale-[0.97] group-hover:scale-100 group-data-[expanded=true]:scale-100{% endif %} translate-y-2 opacity-0">
@@ -3028,14 +3028,34 @@
         </div>
     </div>
     <script>
-    function fecharAlerta(alertaId) {
-        var el = document.getElementById(alertaId);
-        if (el) {
-            el.classList.add('opacity-0', 'translate-y-2');
-            setTimeout(function() { el.classList.add('hidden'); }, 300);
-            localStorage.setItem('silenciar_' + alertaId, String(new Date().getTime() + 2 * 60 * 60 * 1000));
-        }
+    var ALERTA_SILENCIO_MS = 2 * 60 * 60 * 1000;
+
+    function silenciarAlerta(alertaId) {
+        try {
+            localStorage.setItem('silenciar_' + alertaId, String(Date.now() + ALERTA_SILENCIO_MS));
+        } catch (err) { /* localStorage indisponível */ }
     }
+
+    function fecharAlerta(alertaId, imediato) {
+        var el = document.getElementById(alertaId);
+        if (!el) return;
+        silenciarAlerta(alertaId);
+        if (imediato) {
+            el.classList.add('hidden', 'opacity-0', 'translate-y-2');
+            return;
+        }
+        el.classList.add('opacity-0', 'translate-y-2');
+        setTimeout(function() { el.classList.add('hidden'); }, 300);
+    }
+
+    function fecharTodosAlertas(imediato) {
+        var cards = document.querySelectorAll('#alertas-sistema-container .alerta-sistema-card');
+        Array.prototype.forEach.call(cards, function(el) {
+            if (!el.id || el.classList.contains('hidden')) return;
+            fecharAlerta(el.id, imediato);
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', function() {
         var box = document.getElementById('alertas-sistema-container');
         if (box && box.parentElement !== document.body) {
@@ -3043,10 +3063,69 @@
         }
         if (box) {
             var toqueTratadoEm = 0;
+            var startX = 0;
+            var startY = 0;
+            var lastDeltaX = 0;
+            var isSwipingHorizontal = false;
+            var swipeBloqueiaCliqueAte = 0;
+            var swipeAnimTimer = 0;
+            var SWIPE_LOCK_PX = 15;
+            var SWIPE_DISMISS_PX = 75;
+            var SWIPE_ANIM_MS = 250;
+            var SWIPE_GHOST_CLICK_MS = 450;
+            var TRANSICAO_SWIPE = 'transform 0.25s ease-out, opacity 0.25s ease-out';
+
             function uiPorToque() {
                 return window.matchMedia('(hover: none), (pointer: coarse)').matches;
             }
+
+            function swipeAtivo() {
+                return isSwipingHorizontal || Date.now() < swipeBloqueiaCliqueAte;
+            }
+
+            function marcarBloqueioClique() {
+                swipeBloqueiaCliqueAte = Date.now() + SWIPE_GHOST_CLICK_MS;
+            }
+
+            function limparEstilosSwipe() {
+                box.style.transition = '';
+                box.style.transform = '';
+                box.style.opacity = '';
+                box.style.willChange = '';
+            }
+
+            function opacidadeDoDeslocamento(deltaX) {
+                var largura = box.offsetWidth || 1;
+                return Math.max(0, Math.min(1, 1 - (deltaX / largura)));
+            }
+
+            function aposTransicaoSwipe(cb) {
+                var done = false;
+                function finish() {
+                    if (done) return;
+                    done = true;
+                    box.removeEventListener('transitionend', onEnd);
+                    if (swipeAnimTimer) {
+                        clearTimeout(swipeAnimTimer);
+                        swipeAnimTimer = 0;
+                    }
+                    cb();
+                }
+                function onEnd(e) {
+                    if (e.target === box && (e.propertyName === 'transform' || e.propertyName === 'opacity')) {
+                        finish();
+                    }
+                }
+                box.addEventListener('transitionend', onEnd);
+                swipeAnimTimer = setTimeout(finish, SWIPE_ANIM_MS + 80);
+            }
+
+            function temAlertaVisivel() {
+                return !!box.querySelector('.alerta-sistema-card:not(.hidden)');
+            }
+
             function alternarAlertas(e) {
+                if (swipeAtivo()) return;
                 if (!uiPorToque()) return;
                 var alvo = e.target && e.target.closest ? e.target.closest('a, button') : null;
                 if (alvo) return;
@@ -3058,6 +3137,102 @@
                 box.setAttribute('aria-expanded', aberto ? 'false' : 'true');
                 box.classList.toggle('is-expanded', !aberto);
             }
+
+            function onSwipeTouchStart(e) {
+                if (!e.touches || e.touches.length !== 1) return;
+                if (!temAlertaVisivel()) return;
+                var t = e.touches[0];
+                startX = t.clientX;
+                startY = t.clientY;
+                lastDeltaX = 0;
+                isSwipingHorizontal = false;
+            }
+
+            function onSwipeTouchMove(e) {
+                if (!e.touches || e.touches.length !== 1) return;
+                var t = e.touches[0];
+                var deltaX = t.clientX - startX;
+                var deltaY = Math.abs(t.clientY - startY);
+
+                if (!isSwipingHorizontal) {
+                    if (deltaX > SWIPE_LOCK_PX && deltaX > deltaY) {
+                        isSwipingHorizontal = true;
+                        box.style.transition = 'none';
+                        box.style.willChange = 'transform, opacity';
+                    } else {
+                        return;
+                    }
+                }
+
+                if (deltaX < 0) deltaX = 0;
+                lastDeltaX = deltaX;
+                box.style.transform = 'translateX(' + deltaX + 'px)';
+                box.style.opacity = String(opacidadeDoDeslocamento(deltaX));
+                if (e.cancelable) e.preventDefault();
+            }
+
+            function onSwipeTouchEnd(e) {
+                if (!isSwipingHorizontal) {
+                    lastDeltaX = 0;
+                    return;
+                }
+                var t = e.changedTouches && e.changedTouches[0];
+                if (t) {
+                    lastDeltaX = Math.max(0, t.clientX - startX);
+                }
+                marcarBloqueioClique();
+                if (e.cancelable) e.preventDefault();
+                box.style.transition = TRANSICAO_SWIPE;
+                if (lastDeltaX > SWIPE_DISMISS_PX) {
+                    box.style.transform = 'translateX(100%)';
+                    box.style.opacity = '0';
+                    aposTransicaoSwipe(function() {
+                        fecharTodosAlertas(true);
+                        if (!temAlertaVisivel()) {
+                            box.classList.add('hidden');
+                            box.setAttribute('aria-hidden', 'true');
+                        }
+                        limparEstilosSwipe();
+                        isSwipingHorizontal = false;
+                    });
+                } else {
+                    box.style.transform = 'translateX(0)';
+                    box.style.opacity = '1';
+                    aposTransicaoSwipe(function() {
+                        limparEstilosSwipe();
+                        isSwipingHorizontal = false;
+                    });
+                }
+            }
+
+            function onSwipeTouchCancel() {
+                if (!isSwipingHorizontal) {
+                    lastDeltaX = 0;
+                    return;
+                }
+                marcarBloqueioClique();
+                box.style.transition = TRANSICAO_SWIPE;
+                box.style.transform = 'translateX(0)';
+                box.style.opacity = '1';
+                aposTransicaoSwipe(function() {
+                    limparEstilosSwipe();
+                    isSwipingHorizontal = false;
+                });
+            }
+
+            function bloquearCliquePosSwipe(e) {
+                if (!swipeAtivo()) return;
+                if (e.cancelable) e.preventDefault();
+                e.stopPropagation();
+                if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+            }
+
+            /* capture: o X e o link usam stopPropagation no touchend; o swipe precisa ver o gesto mesmo assim */
+            box.addEventListener('touchstart', onSwipeTouchStart, { passive: true, capture: true });
+            box.addEventListener('touchmove', onSwipeTouchMove, { passive: false, capture: true });
+            box.addEventListener('touchend', onSwipeTouchEnd, { passive: false, capture: true });
+            box.addEventListener('touchcancel', onSwipeTouchCancel, { passive: true, capture: true });
+            box.addEventListener('click', bloquearCliquePosSwipe, true);
             box.addEventListener('touchend', alternarAlertas, { passive: true });
             box.addEventListener('click', alternarAlertas);
         }
