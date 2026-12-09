@@ -58,7 +58,7 @@ from flask import (
 from flask_login import current_user
 from sqlalchemy import and_, asc, case, desc, func, nulls_last, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 import pandas as pd
 from werkzeug.utils import secure_filename
 
@@ -1068,6 +1068,234 @@ def _validar_empresa_faturadora(empresa_raw):
             'Cadastre o fornecedor antes de usar na venda.'
         )
     return fornecedor.nome, None
+
+
+def _texto_maiusculo(valor):
+    """Maiúsculas com espaços internos colapsados."""
+    return ' '.join(str(valor or '').upper().split())
+
+
+def _montar_opcao_pedido(tipo_nome, variante, eixo):
+    """Uma opção vendável sob pedido: rótulo, value estável e metadados."""
+    tipo_nome = _texto_maiusculo(tipo_nome)
+    variante = _texto_maiusculo(variante)
+    if not tipo_nome:
+        return None
+    if variante and (variante == tipo_nome or variante.startswith(tipo_nome + ' ')):
+        label = variante
+    elif variante:
+        label = f'{tipo_nome} {variante}'
+    else:
+        label = tipo_nome
+    label = ' '.join(label.split())
+    return {
+        'label': label,
+        'value': f'PEDIDO::{tipo_nome}::{variante}',
+        'tipo_nome': tipo_nome,
+        'nome_produto': label,
+        'variante': variante,
+        'eixo': eixo,
+    }
+
+
+def _opcoes_pedido_do_tipo(tipo):
+    """Gera as opções de venda a partir do config_atributos do tipo.
+
+    Tamanhos têm prioridade. Sem tamanhos, usa nacionalidades e marcas.
+    Sem nenhuma lista, a opção é só o nome do tipo.
+    """
+    nome = _texto_maiusculo(getattr(tipo, 'nome', ''))
+    if not nome:
+        return []
+    cfg = tipo.get_config() if hasattr(tipo, 'get_config') else {}
+    tamanhos = []
+    for item in (cfg.get('tamanhos_opcoes') or []):
+        texto = _texto_maiusculo(item)
+        if texto and texto not in tamanhos:
+            tamanhos.append(texto)
+    if tamanhos:
+        return [op for op in (_montar_opcao_pedido(nome, t, 'tamanho') for t in tamanhos) if op]
+
+    opcoes = []
+    for eixo, chave in (
+        ('nacionalidade', 'nacionalidades_opcoes'),
+        ('marca', 'marcas_opcoes'),
+    ):
+        vistos = []
+        for item in (cfg.get(chave) or []):
+            texto = _texto_maiusculo(item)
+            if texto and texto not in vistos:
+                vistos.append(texto)
+        for texto in vistos:
+            op = _montar_opcao_pedido(nome, texto, eixo)
+            if op:
+                opcoes.append(op)
+    if opcoes:
+        return opcoes
+    unica = _montar_opcao_pedido(nome, '', 'tipo')
+    return [unica] if unica else []
+
+
+def _mapa_operacao_fornecedores(fornecedores):
+    """Mapa nome → modo e opções de pedido, para o select de Nova Venda."""
+    mapa = {}
+    for fornecedor in fornecedores or []:
+        nome = (getattr(fornecedor, 'nome', None) or '').strip()
+        if not nome:
+            continue
+        modo = _texto_maiusculo(getattr(fornecedor, 'modelo_operacao', None) or 'ESTOQUE')
+        if modo not in ('ESTOQUE', 'PEDIDO'):
+            modo = 'ESTOQUE'
+        detalhes = []
+        if modo == 'PEDIDO':
+            vistos = set()
+            for tipo in list(getattr(fornecedor, 'tipos_produtos', None) or []):
+                for op in _opcoes_pedido_do_tipo(tipo):
+                    if op['value'] in vistos:
+                        continue
+                    vistos.add(op['value'])
+                    detalhes.append(op)
+        mapa[nome] = {
+            'modelo_operacao': modo,
+            'opcoes_pedido': [item['label'] for item in detalhes],
+            'opcoes': detalhes,
+        }
+    return mapa
+
+
+def _fornecedor_por_nome(nome, empresa_id=None):
+    nome = (nome or '').strip()
+    if not nome or nome.upper() == 'NENHUM':
+        return None
+    eid = empresa_id_atual() if empresa_id is None else empresa_id
+    if eid is None:
+        return None
+    return (
+        Fornecedor.query
+        .filter(Fornecedor.empresa_id == eid)
+        .filter(func.upper(Fornecedor.nome) == nome.upper())
+        .first()
+    )
+
+
+def _fornecedor_modo_pedido(nome, empresa_id=None):
+    fornecedor = _fornecedor_por_nome(nome, empresa_id)
+    if not fornecedor:
+        return False
+    return _texto_maiusculo(getattr(fornecedor, 'modelo_operacao', None) or 'ESTOQUE') == 'PEDIDO'
+
+
+def _item_marcado_como_pedido(obj):
+    """True quando o carrinho marca o item como sob pedido (flag ou prefixo)."""
+    if not isinstance(obj, dict):
+        return False
+    raw = obj.get('produto_id')
+    if isinstance(raw, str) and raw.strip().upper().startswith('PEDIDO::'):
+        return True
+    flag = obj.get('modo_pedido')
+    if flag is True:
+        return True
+    return str(flag or '').strip().lower() in ('1', 'true', 'on', 'yes', 'sim')
+
+
+def _dados_opcao_pedido(obj):
+    """Extrai tipo, variante e nome do produto a partir do payload do carrinho."""
+    obj = obj if isinstance(obj, dict) else {}
+    tipo_nome = _texto_maiusculo(obj.get('tipo_nome') or '')
+    variante = _texto_maiusculo(obj.get('variante_pedido') or obj.get('variante') or '')
+    eixo = (obj.get('eixo_pedido') or obj.get('eixo') or '').strip().lower()
+    nome = _texto_maiusculo(obj.get('nome_produto_pedido') or '')
+    raw = str(obj.get('produto_id') or '').strip()
+    if raw.upper().startswith('PEDIDO::'):
+        partes = raw.split('::')
+        if len(partes) >= 2 and not tipo_nome:
+            tipo_nome = _texto_maiusculo(partes[1])
+        if len(partes) >= 3 and not variante:
+            variante = _texto_maiusculo('::'.join(partes[2:]))
+    if not nome:
+        if tipo_nome and variante:
+            nome = _texto_maiusculo(f'{tipo_nome} {variante}')
+        else:
+            nome = tipo_nome
+    if not tipo_nome and nome:
+        tipo_nome = nome.split(' ')[0]
+    return nome, tipo_nome, variante, eixo
+
+
+def _resolver_produto_pedido(obj, empresa_nome):
+    """Acha ou cria o Produto de catálogo (estoque zero) de um item sob pedido.
+
+    Não movimenta estoque. O registro existe só para satisfazer a FK de Venda.
+    """
+    nome, tipo_nome, variante, eixo = _dados_opcao_pedido(obj)
+    if not nome:
+        raise ValueError('Selecione o produto do pedido.')
+    existente = (
+        query_tenant(Produto)
+        .filter(func.upper(Produto.nome_produto) == nome)
+        .order_by(Produto.id.asc())
+        .first()
+    )
+    if existente:
+        return existente
+
+    if eixo == 'nacionalidade':
+        nacionalidade = (variante or 'N/A')[:20] or 'N/A'
+        marca = 'N/A'
+        tamanho = 'S/N'
+    elif eixo == 'marca':
+        nacionalidade = 'N/A'
+        marca = (variante or 'N/A')[:100] or 'N/A'
+        tamanho = 'S/N'
+    elif variante:
+        nacionalidade = 'N/A'
+        marca = 'N/A'
+        tamanho = (variante or 'S/N')[:10] or 'S/N'
+    else:
+        nacionalidade = 'N/A'
+        marca = 'N/A'
+        tamanho = 'S/N'
+
+    fornecedor_txt = (empresa_nome or 'PEDIDO').strip()[:20] or 'PEDIDO'
+    produto = Produto(
+        empresa_id=empresa_id_atual(),
+        tipo=(tipo_nome or 'OUTROS')[:50] or 'OUTROS',
+        nacionalidade=nacionalidade,
+        marca=marca,
+        tamanho=tamanho,
+        fornecedor=fornecedor_txt,
+        caminhoneiro='PEDIDO',
+        preco_custo=Decimal('0.00'),
+        quantidade_entrada=0,
+        estoque_atual=0,
+        data_chegada=date.today(),
+        nome_produto=nome[:200],
+    )
+    db.session.add(produto)
+    db.session.flush()
+    return produto
+
+
+def _criar_venda_sem_baixa(produto, **campos):
+    """Grava a linha de Venda sem consumir estoque (fornecedor sob pedido)."""
+    venda = Venda(produto_id=produto.id, **campos)
+    db.session.add(venda)
+    return venda
+
+
+def _devolver_estoque_da_venda(venda):
+    """Devolve a quantidade ao lote. Vendas de fornecedor PEDIDO não mexem no saldo."""
+    if not venda or not getattr(venda, 'produto_id', None):
+        return None
+    if _fornecedor_modo_pedido(
+        getattr(venda, 'empresa_faturadora', None),
+        getattr(venda, 'empresa_id', None),
+    ):
+        return None
+    produto = _produto_com_lock(venda.produto_id)
+    if produto:
+        produto.estoque_atual += int(venda.quantidade_venda or 0)
+    return produto
 
 
 def _parse_prazo_dias(raw):
@@ -2223,9 +2451,13 @@ def listar_vendas():
         current_app.logger.exception('Falha ao injetar radar de recompra na agenda')
         db.session.rollback()
 
-    fornecedores = Fornecedor.query.filter_by(
-        empresa_id=empresa_id_atual()
-    ).order_by(Fornecedor.nome.asc()).all()
+    fornecedores = (
+        Fornecedor.query.filter_by(empresa_id=empresa_id_atual())
+        .options(selectinload(Fornecedor.tipos_produtos))
+        .order_by(Fornecedor.nome.asc())
+        .all()
+    )
+    fornecedores_operacao = _mapa_operacao_fornecedores(fornecedores)
 
     return render_template(
         'vendas/listar.html',
@@ -2269,6 +2501,7 @@ def listar_vendas():
         frase_do_dia=frase_do_dia(),
         todas_frases=[{"texto": t, "autor": a} for t, a in FRASES],
         fornecedores=fornecedores,
+        fornecedores_operacao=fornecedores_operacao,
     )
 
 
@@ -2924,8 +3157,8 @@ def nova_venda():
         )
 
     if request.method == 'POST':
+        produto_raw = (request.form.get('produto_id') or '').strip()
         try:
-            produto_id = int(request.form.get('produto_id', 0))
             quantidade_venda = int(request.form.get('quantidade_venda', 0))
         except (ValueError, TypeError):
             msg = 'Produto e quantidade são obrigatórios.'
@@ -2940,14 +3173,6 @@ def nova_venda():
             flash(msg, 'error')
             return _render_form()
 
-        produto = query_tenant(Produto).filter_by(id=produto_id).first()
-        if not produto:
-            msg = 'Produto não encontrado.'
-            if _is_ajax():
-                return jsonify(ok=False, mensagem=msg), 404
-            flash(msg, 'error')
-            return redirect(url_for('vendas.listar_vendas'))
-
         cliente_id_raw = request.form.get('cliente_id')
         data_venda_raw = request.form.get('data_venda')
         empresa_faturadora_raw = request.form.get('empresa_faturadora', '')
@@ -2957,6 +3182,41 @@ def nova_venda():
                 return jsonify(ok=False, success=False, mensagem=err_empresa, error=err_empresa), 400
             flash(err_empresa, 'error')
             return _render_form()
+        payload_pedido = {
+            'produto_id': produto_raw,
+            'modo_pedido': request.form.get('modo_pedido'),
+            'nome_produto_pedido': request.form.get('nome_produto_pedido'),
+            'tipo_nome': request.form.get('tipo_nome'),
+            'variante_pedido': request.form.get('variante_pedido'),
+            'eixo_pedido': request.form.get('eixo_pedido'),
+        }
+        eh_pedido = _item_marcado_como_pedido(payload_pedido) or _fornecedor_modo_pedido(empresa_faturadora)
+        if eh_pedido:
+            try:
+                if produto_raw.isdigit() and not _item_marcado_como_pedido(payload_pedido):
+                    produto = query_tenant(Produto).filter_by(id=int(produto_raw)).first()
+                    if not produto:
+                        raise ValueError('Produto não encontrado.')
+                else:
+                    produto = _resolver_produto_pedido(payload_pedido, empresa_faturadora)
+            except ValueError as e_ped:
+                msg = str(e_ped)
+                if _is_ajax():
+                    return jsonify(ok=False, mensagem=msg), 400
+                flash(msg, 'error')
+                return _render_form()
+        else:
+            try:
+                produto_id = int(produto_raw or 0)
+            except (ValueError, TypeError):
+                produto_id = 0
+            produto = query_tenant(Produto).filter_by(id=produto_id).first() if produto_id else None
+            if not produto:
+                msg = 'Produto não encontrado.'
+                if _is_ajax():
+                    return jsonify(ok=False, mensagem=msg), 404
+                flash(msg, 'error')
+                return redirect(url_for('vendas.listar_vendas'))
         situacao = request.form.get('situacao', 'PENDENTE')
         try:
             cliente_id = int(cliente_id_raw) if cliente_id_raw else None
@@ -3011,35 +3271,45 @@ def nova_venda():
         data_venda = date.fromisoformat(data_venda_raw) if data_venda_raw else date.today()
         nf_val = request.form.get('nf', '')
 
-        try:
-            alocacoes = alocar_baixa_fifo(produto, quantidade_venda)
-        except ValueError as e_fifo:
-            msg = str(e_fifo)
-            if _is_ajax():
-                return jsonify(ok=False, mensagem=msg), 400
-            flash(msg, 'error')
-            return _render_form()
-
+        campos_venda = dict(
+            cliente_id=cliente_id,
+            cliente_avulso=cliente_avulso,
+            nf=nf_val,
+            preco_venda=preco_venda,
+            data_venda=data_venda,
+            empresa_faturadora=empresa_faturadora,
+            situacao=situacao,
+            forma_pagamento=forma_pagamento,
+            tipo_operacao=tipo_operacao,
+            lucro_percentual=lucro_percentual,
+            prazo_dias=prazo_dias,
+            status_entrega=status_entrega,
+            empresa_id=empresa_id_atual(),
+        )
         venda = None
-        for lote, qtd_lote in alocacoes:
-            venda = Venda(
-                cliente_id=cliente_id,
-                cliente_avulso=cliente_avulso,
-                produto_id=lote.id,
-                nf=nf_val,
-                preco_venda=preco_venda,
-                quantidade_venda=qtd_lote,
-                data_venda=data_venda,
-                empresa_faturadora=empresa_faturadora,
-                situacao=situacao,
-                forma_pagamento=forma_pagamento,
-                tipo_operacao=tipo_operacao,
-                lucro_percentual=lucro_percentual,
-                prazo_dias=prazo_dias,
-                status_entrega=status_entrega,
-                empresa_id=empresa_id_atual(),
+        if eh_pedido:
+            venda = _criar_venda_sem_baixa(
+                produto,
+                quantidade_venda=quantidade_venda,
+                **campos_venda,
             )
-            db.session.add(venda)
+        else:
+            try:
+                alocacoes = alocar_baixa_fifo(produto, quantidade_venda)
+            except ValueError as e_fifo:
+                msg = str(e_fifo)
+                if _is_ajax():
+                    return jsonify(ok=False, mensagem=msg), 400
+                flash(msg, 'error')
+                return _render_form()
+
+            for lote, qtd_lote in alocacoes:
+                venda = Venda(
+                    produto_id=lote.id,
+                    quantidade_venda=qtd_lote,
+                    **campos_venda,
+                )
+                db.session.add(venda)
         db.session.flush()
         # --- INTEGRAÇÃO COM CAIXA (PILOTO AUTOMÁTICO V4) ---
         if venda and tipo_operacao != 'PERDA' and str(venda.situacao or '').strip().upper() in ('PAGO', 'CONCLUÍDO'):
@@ -3133,9 +3403,10 @@ def processar_carrinho():
     try:
         processados = 0
         for obj in itens:
+            if not isinstance(obj, dict):
+                return jsonify(ok=False, mensagem='Item do carrinho em formato inválido.'), 400
             try:
                 cliente_id = int(obj.get('cliente_id'))
-                produto_id = int(obj.get('produto_id'))
                 quantidade_venda = int(obj.get('quantidade_venda', 0))
                 preco_venda = Decimal(str(_limpar_valor_moeda(obj.get('preco_venda', 0))))
                 empresa_faturadora = (obj.get('empresa_faturadora') or '').strip() or None
@@ -3169,10 +3440,31 @@ def processar_carrinho():
             if err_empresa:
                 return jsonify(ok=False, success=False, mensagem=err_empresa, error=err_empresa), 400
 
-            produto = query_tenant(Produto).filter_by(id=produto_id).first()
-            if not produto:
-                msg = f'Produto ID {produto_id} não encontrado.'
-                return jsonify(ok=False, success=False, mensagem=msg, error=msg), 400
+            eh_pedido = _item_marcado_como_pedido(obj) or _fornecedor_modo_pedido(empresa_faturadora)
+            raw_produto = obj.get('produto_id')
+            if eh_pedido:
+                try:
+                    raw_txt = str(raw_produto or '').strip()
+                    if raw_txt.isdigit() and not _item_marcado_como_pedido(obj):
+                        produto = query_tenant(Produto).filter_by(id=int(raw_txt)).first()
+                        if not produto:
+                            raise ValueError('Produto não encontrado para este pedido.')
+                    else:
+                        produto = _resolver_produto_pedido(obj, empresa_faturadora)
+                except ValueError as e_ped:
+                    db.session.rollback()
+                    msg = str(e_ped)
+                    return jsonify(ok=False, success=False, mensagem=msg, error=msg), 400
+            else:
+                try:
+                    produto_id = int(raw_produto)
+                except (TypeError, ValueError):
+                    msg = 'Selecione um produto com estoque disponível.'
+                    return jsonify(ok=False, success=False, mensagem=msg, error=msg), 400
+                produto = query_tenant(Produto).filter_by(id=produto_id).first()
+                if not produto:
+                    msg = f'Produto ID {produto_id} não encontrado.'
+                    return jsonify(ok=False, success=False, mensagem=msg, error=msg), 400
 
             cliente = query_tenant(Cliente).filter_by(id=cliente_id).first()
             if not cliente:
@@ -3197,32 +3489,45 @@ def processar_carrinho():
             )
             status_entrega = 'ENTREGUE' if ja_entregue else 'PENDENTE'
 
+            campos_venda = dict(
+                cliente_id=cliente_id,
+                cliente_avulso=cliente_avulso,
+                nf=nf,
+                preco_venda=preco_venda,
+                data_venda=data_venda,
+                empresa_faturadora=empresa_faturadora,
+                situacao=situacao,
+                forma_pagamento=forma_pagamento,
+                tipo_operacao=tipo_operacao,
+                lucro_percentual=lucro_percentual,
+                prazo_dias=prazo_dias,
+                status_entrega=status_entrega,
+                empresa_id=empresa_id_atual(),
+            )
+            if eh_pedido:
+                # Sob pedido: grava a venda no produto de catálogo, sem baixa FIFO.
+                _criar_venda_sem_baixa(
+                    produto,
+                    quantidade_venda=quantidade_venda,
+                    **campos_venda,
+                )
+                processados += 1
+                continue
+
             # Baixa FIFO: consome lotes mais antigos do mesmo SKU.
             try:
                 alocacoes = alocar_baixa_fifo(produto, quantidade_venda)
             except ValueError as e_fifo:
+                db.session.rollback()
                 msg = str(e_fifo)
                 return jsonify(ok=False, success=False, mensagem=msg, error=msg), 400
 
             for lote, qtd_lote in alocacoes:
-                venda = Venda(
-                    cliente_id=cliente_id,
-                    cliente_avulso=cliente_avulso,
+                db.session.add(Venda(
                     produto_id=lote.id,
-                    nf=nf,
-                    preco_venda=preco_venda,
                     quantidade_venda=qtd_lote,
-                    data_venda=data_venda,
-                    empresa_faturadora=empresa_faturadora,
-                    situacao=situacao,
-                    forma_pagamento=forma_pagamento,
-                    tipo_operacao=tipo_operacao,
-                    lucro_percentual=lucro_percentual,
-                    prazo_dias=prazo_dias,
-                    status_entrega=status_entrega,
-                    empresa_id=empresa_id_atual(),
-                )
-                db.session.add(venda)
+                    **campos_venda,
+                ))
                 processados += 1
 
         db.session.commit()
@@ -3594,22 +3899,28 @@ def editar_venda(id):
                 produto_original = produtos_travados[produto_original_id]
 
             mesmo_produto = (produto.id == produto_original_id)
+            # Venda de fornecedor sob pedido não teve baixa física: editar
+            # quantidade não devolve nem consome estoque.
+            era_pedido = _fornecedor_modo_pedido(
+                venda.empresa_faturadora, getattr(venda, 'empresa_id', None),
+            )
 
-            if mesmo_produto:
-                estoque_disponivel = produto.estoque_atual + quantidade_original
-            else:
-                estoque_disponivel = produto.estoque_atual
+            if not era_pedido:
+                if mesmo_produto:
+                    estoque_disponivel = produto.estoque_atual + quantidade_original
+                else:
+                    estoque_disponivel = produto.estoque_atual
 
-            if estoque_disponivel < quantidade_venda:
-                db.session.rollback()
-                flash(f'Estoque insuficiente! Disponível: {estoque_disponivel}', 'error')
-                return redirect(url_for('vendas.listar_vendas'))
+                if estoque_disponivel < quantidade_venda:
+                    db.session.rollback()
+                    flash(f'Estoque insuficiente! Disponível: {estoque_disponivel}', 'error')
+                    return redirect(url_for('vendas.listar_vendas'))
 
-            if mesmo_produto:
-                produto.estoque_atual = produto.estoque_atual + quantidade_original - quantidade_venda
-            else:
-                produto_original.estoque_atual += quantidade_original
-                produto.estoque_atual -= quantidade_venda
+                if mesmo_produto:
+                    produto.estoque_atual = produto.estoque_atual + quantidade_original - quantidade_venda
+                else:
+                    produto_original.estoque_atual += quantidade_original
+                    produto.estoque_atual -= quantidade_venda
 
             cliente_id = safe_int(request.form.get('cliente_id'), default=venda.cliente_id or 0)
             data_venda_raw = _clean_nullable_text(request.form.get('data_venda'))
@@ -3810,10 +4121,7 @@ def excluir_item_venda(id):
             })
 
         _apagar_lancamentos_caixa_por_vendas([venda])
-        if venda.produto_id:
-            produto = _produto_com_lock(venda.produto_id)
-            if produto:
-                produto.estoque_atual += venda.quantidade_venda
+        _devolver_estoque_da_venda(venda)
         db.session.delete(venda)
         db.session.commit()
         limpar_cache_dashboard()
@@ -3898,12 +4206,19 @@ def excluir_venda(id):
 
         logs = []
         for v in vendas_do_pedido:
-            produto = _produto_com_lock(v.produto_id) if v.produto_id else None
+            produto = v.produto if v.produto_id else None
             quantidade = v.quantidade_venda
             nome_produto = produto.nome_produto if produto else 'Desconhecido'
-            if produto:
-                produto.estoque_atual += quantidade
-            logs.append(f"{quantidade} unidades devolvidas ao produto [{nome_produto}]")
+            pedido_sem_estoque = _fornecedor_modo_pedido(
+                v.empresa_faturadora, getattr(v, 'empresa_id', None),
+            )
+            if pedido_sem_estoque:
+                logs.append(
+                    f"{quantidade} un. do pedido [{nome_produto}] removidas sem devolver estoque"
+                )
+            else:
+                _devolver_estoque_da_venda(v)
+                logs.append(f"{quantidade} unidades devolvidas ao produto [{nome_produto}]")
             db.session.delete(v)
 
         db.session.commit()
@@ -4896,12 +5211,14 @@ def vendas_deletar_massa():
         logs = []
         lancamentos_removidos = _apagar_lancamentos_caixa_por_vendas(vendas)
         for v in vendas:
-            produto = _produto_com_lock(v.produto_id) if v.produto_id else None
+            produto = v.produto if v.produto_id else None
             qty = v.quantidade_venda
             nome = produto.nome_produto if produto else 'Desconhecido'
-            if produto:
-                produto.estoque_atual += qty
-            logs.append(f"Venda {v.id}: {qty} un. devolvidas ao produto [{nome}].")
+            if _fornecedor_modo_pedido(v.empresa_faturadora, getattr(v, 'empresa_id', None)):
+                logs.append(f"Venda {v.id}: {qty} un. de [{nome}] removidas sem devolver estoque.")
+            else:
+                _devolver_estoque_da_venda(v)
+                logs.append(f"Venda {v.id}: {qty} un. devolvidas ao produto [{nome}].")
             db.session.delete(v)
         db.session.commit()
         limpar_cache_dashboard()

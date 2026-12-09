@@ -2895,6 +2895,12 @@ document.addEventListener('DOMContentLoaded', function() {
     var produtoSelect = document.getElementById('inline-produto_id');
     var clienteSelect = document.getElementById('inline-cliente_id');
     var empresaSelect = document.getElementById('inline-empresa_faturadora');
+    var opcoesEstoqueOriginais = [];
+    if (produtoSelect) {
+        Array.prototype.forEach.call(produtoSelect.options, function(opt) {
+            opcoesEstoqueOriginais.push(opt.cloneNode(true));
+        });
+    }
     if (!produtoSelect || !empresaSelect) {
         console.warn('Filtro Dinamico: selects de produto/empresa nao encontrados.');
     }
@@ -2967,6 +2973,7 @@ document.addEventListener('DOMContentLoaded', function() {
         {{ f.nome|tojson }}{% if not loop.last %},{% endif %}
         {% endfor %}
     ];
+    var FORNECEDORES_OPERACAO = {{ fornecedores_operacao|default({})|tojson }};
 
     function acharFornecedorPorNome(nomes, valor) {
         var alvo = String(valor || '').trim().toUpperCase();
@@ -2976,6 +2983,106 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         return null;
     }
+
+    function infoFornecedorSelecionado() {
+        if (!empresaSelect || !FORNECEDORES_OPERACAO) return null;
+        var nome = String(empresaSelect.value || '').trim();
+        if (!nome || nome.toUpperCase() === 'NENHUM') return null;
+        if (FORNECEDORES_OPERACAO[nome]) return FORNECEDORES_OPERACAO[nome];
+        var alvo = nome.toUpperCase();
+        var chaves = Object.keys(FORNECEDORES_OPERACAO);
+        for (var i = 0; i < chaves.length; i++) {
+            if (String(chaves[i] || '').trim().toUpperCase() === alvo) {
+                return FORNECEDORES_OPERACAO[chaves[i]];
+            }
+        }
+        return null;
+    }
+
+    function produtoSelecionadoEhPedido() {
+        if (!produtoSelect || produtoSelect.selectedIndex < 0) return false;
+        var opt = produtoSelect.options[produtoSelect.selectedIndex];
+        if (!opt || !opt.value) return false;
+        if (opt.getAttribute('data-modo-pedido') === '1') return true;
+        return String(opt.value).indexOf('PEDIDO::') === 0;
+    }
+
+    var _sincronizandoProdutos = false;
+
+    function restaurarProdutosEstoque() {
+        if (!produtoSelect) return;
+        var atual = String(produtoSelect.value || '');
+        produtoSelect.innerHTML = '';
+        opcoesEstoqueOriginais.forEach(function(opt) {
+            produtoSelect.appendChild(opt.cloneNode(true));
+        });
+        var manter = atual && atual.indexOf('PEDIDO::') !== 0;
+        produtoSelect.value = manter ? atual : '';
+    }
+
+    function preencherProdutosPedido(info) {
+        if (!produtoSelect) return;
+        var atual = String(produtoSelect.value || '');
+        var opcoes = (info && (info.opcoes || info.opcoes_pedido)) || [];
+        produtoSelect.innerHTML = '';
+        var placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = 'Selecione o produto';
+        produtoSelect.appendChild(placeholder);
+        if (!opcoes.length) {
+            var vazio = document.createElement('option');
+            vazio.value = '';
+            vazio.disabled = true;
+            vazio.textContent = 'Nenhum tipo vinculado a este fornecedor';
+            produtoSelect.appendChild(vazio);
+            if (estoqueInfo) {
+                estoqueInfo.textContent = 'Vincule um tipo a este fornecedor para vender sob pedido.';
+                estoqueInfo.className = 'mt-0.5 text-xs text-amber-600';
+            }
+            return;
+        }
+        opcoes.forEach(function(op) {
+            var item = (typeof op === 'string') ? { label: op, value: 'PEDIDO::' + op + '::', nome_produto: op, tipo_nome: op, variante: '', eixo: 'tipo' } : op;
+            var opt = document.createElement('option');
+            opt.value = item.value || ('PEDIDO::' + (item.tipo_nome || '') + '::' + (item.variante || ''));
+            opt.textContent = item.label || item.nome_produto || opt.value;
+            opt.setAttribute('data-modo-pedido', '1');
+            opt.setAttribute('data-nome-produto', item.nome_produto || item.label || '');
+            opt.setAttribute('data-tipo-nome', item.tipo_nome || '');
+            opt.setAttribute('data-variante', item.variante || '');
+            opt.setAttribute('data-eixo', item.eixo || '');
+            produtoSelect.appendChild(opt);
+        });
+        if (atual.indexOf('PEDIDO::') === 0) {
+            produtoSelect.value = atual;
+        }
+        if (estoqueInfo && produtoSelect.value.indexOf('PEDIDO::') !== 0) {
+            estoqueInfo.textContent = 'Somente pedido — sem entrada física e sem baixa de estoque.';
+            estoqueInfo.className = 'mt-0.5 text-xs text-sky-600';
+        }
+    }
+
+    function sincronizarProdutosPorEmpresa() {
+        if (_sincronizandoProdutos || !produtoSelect || !empresaSelect) return;
+        _sincronizandoProdutos = true;
+        try {
+            var info = infoFornecedorSelecionado();
+            var modo = info ? String(info.modelo_operacao || 'ESTOQUE').toUpperCase() : 'ESTOQUE';
+            var nome = String(empresaSelect.value || '').trim().toUpperCase();
+            if (nome && nome !== 'NENHUM' && modo === 'PEDIDO') {
+                preencherProdutosPedido(info);
+            } else {
+                restaurarProdutosEstoque();
+                if (estoqueInfo && !produtoSelect.value) {
+                    estoqueInfo.textContent = '';
+                    estoqueInfo.className = 'mt-0.5 text-xs text-gray-500 dark:text-gray-400';
+                }
+            }
+        } finally {
+            _sincronizandoProdutos = false;
+        }
+    }
+    window.sincronizarProdutosPorEmpresa = sincronizarProdutosPorEmpresa;
 
     function aplicarEmpresaPorProduto() {
         if (!produtoSelect || !empresaSelect) return;
@@ -3013,18 +3120,30 @@ document.addEventListener('DOMContentLoaded', function() {
         var mantido = acharFornecedorPorNome(nomes, valorAtual);
         if (mantido) {
             empresaSelect.value = mantido;
-            return;
-        }
-        if (String(valorAtual || '').trim().toUpperCase() === 'NENHUM') {
+        } else if (String(valorAtual || '').trim().toUpperCase() === 'NENHUM') {
             empresaSelect.value = 'NENHUM';
-            return;
-        }
-        for (var i = 0; i < preferidas.length; i++) {
-            var pref = acharFornecedorPorNome(nomes, preferidas[i]);
-            if (pref) {
-                empresaSelect.value = pref;
-                return;
+        } else {
+            for (var i = 0; i < preferidas.length; i++) {
+                var pref = acharFornecedorPorNome(nomes, preferidas[i]);
+                if (pref) {
+                    empresaSelect.value = pref;
+                    break;
+                }
             }
+        }
+        var infoEmp = infoFornecedorSelecionado();
+        var modoEmp = infoEmp ? String(infoEmp.modelo_operacao || 'ESTOQUE').toUpperCase() : 'ESTOQUE';
+        var listaPedido = false;
+        if (produtoSelect && produtoSelect.options.length) {
+            for (var pi = 0; pi < produtoSelect.options.length; pi++) {
+                if (produtoSelect.options[pi].getAttribute('data-modo-pedido') === '1') {
+                    listaPedido = true;
+                    break;
+                }
+            }
+        }
+        if ((modoEmp === 'PEDIDO') !== listaPedido) {
+            sincronizarProdutosPorEmpresa();
         }
     }
 
@@ -3116,6 +3235,7 @@ document.addEventListener('DOMContentLoaded', function() {
         if (clienteAvulsoInput) clienteAvulsoInput.value = '';
         hideErro();
         if (window.vendasClienteSearch && window.vendasClienteSearch.init) window.vendasClienteSearch.init();
+        sincronizarProdutosPorEmpresa();
         if (typeof lucide !== 'undefined') lucide.createIcons();
     }
 
@@ -3153,6 +3273,7 @@ document.addEventListener('DOMContentLoaded', function() {
         if (quantidadeInput) quantidadeInput.value = '1';
         precoClearAndResetSuggestion();
         updateValorTotalDisplay();
+        sincronizarProdutosPorEmpresa();
         if (typeof lucide !== 'undefined') lucide.createIcons();
     }
 
@@ -3172,7 +3293,14 @@ document.addEventListener('DOMContentLoaded', function() {
         if (String(cliente_nome || '').toUpperCase().indexOf('DESCONHECIDO') !== -1 && cliente_avulso) {
             cliente_nome = cliente_nome + ' (' + cliente_avulso + ')';
         }
+        var modoPedido = !!(optProduto && (
+            optProduto.getAttribute('data-modo-pedido') === '1'
+            || String(optProduto.value || '').indexOf('PEDIDO::') === 0
+        ));
         var produto_nome = optProduto ? optProduto.text : '';
+        if (modoPedido) {
+            produto_nome = String(optProduto.getAttribute('data-nome-produto') || produto_nome || '').trim();
+        }
         var preco_custo = 0;
         if (optProduto) {
             var pc = parseFloat(optProduto.getAttribute('data-preco') || '0');
@@ -3221,8 +3349,13 @@ document.addEventListener('DOMContentLoaded', function() {
             cliente_id: parseInt(cid, 10),
             cliente_nome: cliente_nome,
             cliente_avulso: cliente_avulso || null,
-            produto_id: parseInt(pid, 10),
+            produto_id: modoPedido ? pid : parseInt(pid, 10),
             produto_nome: produto_nome,
+            modo_pedido: modoPedido,
+            nome_produto_pedido: modoPedido ? produto_nome : null,
+            tipo_nome: modoPedido ? (optProduto.getAttribute('data-tipo-nome') || '') : null,
+            variante_pedido: modoPedido ? (optProduto.getAttribute('data-variante') || '') : null,
+            eixo_pedido: modoPedido ? (optProduto.getAttribute('data-eixo') || '') : null,
             nf: nf || null,
             quantidade_venda: qtd,
             preco_venda: preco,
@@ -3429,6 +3562,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 cliente_id: it.cliente_id,
                 cliente_avulso: it.cliente_avulso || null,
                 produto_id: it.produto_id,
+                modo_pedido: !!it.modo_pedido,
+                nome_produto_pedido: it.nome_produto_pedido || null,
+                tipo_nome: it.tipo_nome || null,
+                variante_pedido: it.variante_pedido || null,
+                eixo_pedido: it.eixo_pedido || null,
                 nf: it.nf,
                 quantidade_venda: it.quantidade_venda,
                 preco_venda: it.preco_venda,
@@ -3483,15 +3621,25 @@ document.addEventListener('DOMContentLoaded', function() {
         produtoSelect.addEventListener('change', function() {
             var opt = this.options[this.selectedIndex];
             if (!opt || !opt.value) {
-                estoqueInfo.textContent = '';
                 precoClearAndResetSuggestion();
                 aplicarEmpresaPorProduto();
+                var infoVazio = infoFornecedorSelecionado();
+                if (infoVazio && String(infoVazio.modelo_operacao || '').toUpperCase() === 'PEDIDO') {
+                    estoqueInfo.textContent = 'Somente pedido — sem entrada física e sem baixa de estoque.';
+                    estoqueInfo.className = 'mt-0.5 text-xs text-sky-600';
+                } else {
+                    estoqueInfo.textContent = '';
+                    estoqueInfo.className = 'mt-0.5 text-xs text-gray-500 dark:text-gray-400';
+                }
                 return;
             }
             var estoque = opt.getAttribute('data-estoque');
             var preco = opt.getAttribute('data-preco');
             aplicarEmpresaPorProduto();
-            if (estoque != null) {
+            if (produtoSelecionadoEhPedido()) {
+                estoqueInfo.textContent = 'Somente pedido — sem entrada física e sem baixa de estoque.';
+                estoqueInfo.className = 'mt-0.5 text-xs text-sky-600';
+            } else if (estoque != null) {
                 estoqueInfo.textContent = 'Est.: ' + estoque;
                 estoqueInfo.className = 'mt-0.5 text-xs ' + (parseInt(estoque, 10) > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400');
                 if (preco && precoInput) {
@@ -3510,6 +3658,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
             } else {
                 estoqueInfo.textContent = '';
+                estoqueInfo.className = 'mt-0.5 text-xs text-gray-500 dark:text-gray-400';
             }
         });
 
@@ -3557,7 +3706,17 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     if (quantidadeInput && produtoSelect) {
         quantidadeInput.addEventListener('input', function() {
+            if (produtoSelecionadoEhPedido()) {
+                estoqueInfo.textContent = 'Somente pedido — sem entrada física e sem baixa de estoque.';
+                estoqueInfo.className = 'mt-0.5 text-xs text-sky-600';
+                updateValorTotalDisplay();
+                return;
+            }
             var opt = produtoSelect.options[produtoSelect.selectedIndex];
+            if (!opt) {
+                updateValorTotalDisplay();
+                return;
+            }
             var est = parseInt(opt.getAttribute('data-estoque') || '0', 10);
             var q = parseInt(this.value || '0', 10);
             if (est > 0 && q > est) {
@@ -3682,7 +3841,7 @@ document.addEventListener('DOMContentLoaded', function() {
             var qtdNoCarrinho = quantidadeJaNoCarrinho(pid);
             var disponivel = Math.max(0, estoque - qtdNoCarrinho);
 
-            if (qtd > disponivel) {
+            if (!produtoSelecionadoEhPedido() && qtd > disponivel) {
                 marcarCampoErro(quantidadeInput);
                 alertaEstoqueInsuficiente(disponivel);
                 if (estoqueInfo) {
@@ -3736,6 +3895,7 @@ document.addEventListener('DOMContentLoaded', function() {
     if (empresaSelect) {
         empresaSelect.addEventListener('change', function() {
             if ((empresaSelect.value || '').trim()) limparCampoErro(empresaSelect);
+            sincronizarProdutosPorEmpresa();
         });
     }
 
@@ -6378,6 +6538,9 @@ window.abrirModalNovaVenda = function() {
         try { travarFundo(); } catch (_) {}
     }
     if (typeof lucide !== 'undefined') { try { lucide.createIcons(); } catch(_) {} }
+    if (typeof window.sincronizarProdutosPorEmpresa === 'function') {
+        window.sincronizarProdutosPorEmpresa();
+    }
 };
 
 document.addEventListener('DOMContentLoaded', function() {
