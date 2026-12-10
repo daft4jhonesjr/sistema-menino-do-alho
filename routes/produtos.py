@@ -341,9 +341,12 @@ def listar_produtos():
     if ordem_data not in ('crescente', 'decrescente'):
         ordem_data = 'decrescente'
 
-    # Query base com filtro por ano (data_chegada) e eager loading para evitar Query N+1
-    # selectinload(Produto.fotos) evita N+1 ao exibir galeria de fotos no modal
-    query_base = query_tenant(Produto).options(selectinload(Produto.fotos)).filter(
+    # Query base com filtro por ano (data_chegada) e eager loading para evitar Query N+1.
+    # fotos: galeria do modal. vendas: lucro/faturamento via Venda.calcular_lucro().
+    query_base = query_tenant(Produto).options(
+        selectinload(Produto.fotos),
+        selectinload(Produto.vendas),
+    ).filter(
         extract('year', Produto.data_chegada) == ano_ativo
     )
 
@@ -368,31 +371,33 @@ def listar_produtos():
         _strip_acentos(t.nome) for t in tipos_cadastrados_objs if t.nome
     }
 
-    # Otimização: Calcular quantidade_vendida para todos os produtos de uma vez usando query agregada
-    # Isso evita Query N+1 ao chamar produto.quantidade_vendida() para cada produto
-    quantidade_vendida_por_produto = {}
-    if produtos_todos:
-        produto_ids = [p.id for p in produtos_todos]
-        vendas_agregadas = db.session.query(
-            Venda.produto_id,
-            func.sum(Venda.quantidade_venda).label('total_vendido')
-        ).filter(Venda.produto_id.in_(produto_ids))\
-         .group_by(Venda.produto_id).all()
-
-        for produto_id, total_vendido in vendas_agregadas:
-            quantidade_vendida_por_produto[produto_id] = int(total_vendido) if total_vendido else 0
+    # Lucro, faturamento, valor total e margem numa única passada.
+    # Lucro chama Venda.calcular_lucro() (comissão quando lucro_percentual > 0).
+    # Item PEDIDO usa a soma das vendas; estoque físico permanece qtd × custo.
+    metricas_por_produto = {
+        produto.id: produto.metricas_entrada() for produto in produtos_todos
+    }
+    quantidade_vendida_por_produto = {
+        pid: m['quantidade_vendida'] for pid, m in metricas_por_produto.items()
+    }
+    lucro_realizado_por_produto = {
+        pid: m['lucro_realizado'] for pid, m in metricas_por_produto.items()
+    }
+    lucro_medio_por_produto = {
+        pid: m['lucro_medio'] for pid, m in metricas_por_produto.items()
+    }
+    margem_percentual_por_produto = {
+        pid: m['margem'] for pid, m in metricas_por_produto.items()
+    }
 
     # Calcular quantidade_entrada_real para TODOS os produtos (para totais globais)
     produtos_com_entrada_todos = []
     for produto in produtos_todos:
-        quantidade_vendida = quantidade_vendida_por_produto.get(produto.id, 0)
-        if produto.quantidade_entrada == 0 or produto.quantidade_entrada < (produto.estoque_atual + quantidade_vendida):
-            quantidade_entrada_exibicao = produto.estoque_atual + quantidade_vendida
-        else:
-            quantidade_entrada_exibicao = produto.quantidade_entrada
+        metricas = metricas_por_produto[produto.id]
         produtos_com_entrada_todos.append({
             'produto': produto,
-            'quantidade_entrada_exibicao': quantidade_entrada_exibicao
+            'quantidade_entrada_exibicao': metricas['quantidade_entrada'],
+            'valor_total': metricas['valor_total'],
         })
 
     # Agrupar TODOS os produtos por tipo para calcular totais globais
@@ -403,48 +408,9 @@ def listar_produtos():
             produtos_por_tipo_todos[tipo_key] = []
         produtos_por_tipo_todos[tipo_key].append(item)
 
-    # Otimização: Calcular lucro_realizado para todos os produtos de uma vez usando query agregada
-    lucro_realizado_por_produto = {}
-    if produtos_todos:
-        produto_ids = [p.id for p in produtos_todos]
-        lucros_agregados = db.session.query(
-            Venda.produto_id,
-            func.sum((Venda.preco_venda - Produto.preco_custo) * Venda.quantidade_venda).label('lucro_total')
-        ).join(Produto, Venda.produto_id == Produto.id)\
-         .filter(Venda.produto_id.in_(produto_ids))\
-         .group_by(Venda.produto_id).all()
-
-        for produto_id, lucro_total in lucros_agregados:
-            lucro_realizado_por_produto[produto_id] = float(lucro_total) if lucro_total else 0.0
-
-    # Lucro médio por unidade: derivado dos dois dicts já agregados (sem novas queries).
-    lucro_medio_por_produto = {}
-    for pid, lucro in lucro_realizado_por_produto.items():
-        qtd = quantidade_vendida_por_produto.get(pid, 0)
-        lucro_medio_por_produto[pid] = (lucro / qtd) if qtd else 0.0
-
-    # Margem real (%) sobre o faturamento das unidades já saídas do estoque.
-    # qtd_vendida = qtd_entrada - estoque_atual; CMV = qtd_vendida * preço;
-    # faturamento = CMV + lucro_realizado; margem = lucro / faturamento * 100.
-    margem_percentual_por_produto = {}
-    for item in produtos_com_entrada_todos:
-        produto = item['produto']
-        qtd_entrada = int(item['quantidade_entrada_exibicao'] or 0)
-        qtd_vendida = qtd_entrada - int(produto.estoque_atual or 0)
-        if qtd_vendida <= 0:
-            margem_percentual_por_produto[produto.id] = 0.0
-            continue
-        lucro_realizado = float(lucro_realizado_por_produto.get(produto.id, 0.0))
-        cmv = qtd_vendida * float(produto.preco_custo or 0)
-        faturamento = cmv + lucro_realizado
-        if faturamento > 0:
-            margem_percentual_por_produto[produto.id] = round(
-                (lucro_realizado / faturamento) * 100, 1
-            )
-        else:
-            margem_percentual_por_produto[produto.id] = 0.0
-
-    # Calcular totais globais por tipo (usando TODOS os produtos)
+    # Calcular totais globais por tipo (usando TODOS os produtos).
+    # Lucro realizado já inclui comissão (Venda.calcular_lucro).
+    # Investimento continua sendo custo × quantidade — pedido não tem capital empatado.
     totais_por_tipo = {}
     for tipo, itens in produtos_por_tipo_todos.items():
         investimento_paty = 0.0
@@ -469,7 +435,10 @@ def listar_produtos():
                 float(it['produto'].preco_custo) * float(it['produto'].estoque_atual or 0)
                 for it in itens
             ),
-            'total_lucro_realizado': sum(lucro_realizado_por_produto.get(it['produto'].id, 0.0) for it in itens),
+            'total_lucro_realizado': sum(
+                (lucro_realizado_por_produto.get(it['produto'].id, Decimal('0')) for it in itens),
+                Decimal('0'),
+            ),
         }
 
     # PAGINAÇÃO: aplicar somente na listagem exibida (totais continuam com todos os produtos).
@@ -492,17 +461,17 @@ def listar_produtos():
 
     produtos_paginados = pagination.items
 
-    # Calcular quantidade_entrada_real apenas para produtos paginados
+    # Calcular quantidade_entrada_real apenas para produtos paginados.
+    # As métricas já foram calculadas sobre o conjunto completo (mesmos ids).
     produtos_com_entrada_real = []
     for produto in produtos_paginados:
-        quantidade_vendida = quantidade_vendida_por_produto.get(produto.id, 0)
-        if produto.quantidade_entrada == 0 or produto.quantidade_entrada < (produto.estoque_atual + quantidade_vendida):
-            quantidade_entrada_exibicao = produto.estoque_atual + quantidade_vendida
-        else:
-            quantidade_entrada_exibicao = produto.quantidade_entrada
+        metricas = metricas_por_produto.get(produto.id)
+        if metricas is None:
+            metricas = produto.metricas_entrada()
         produtos_com_entrada_real.append({
             'produto': produto,
-            'quantidade_entrada_exibicao': quantidade_entrada_exibicao
+            'quantidade_entrada_exibicao': metricas['quantidade_entrada'],
+            'valor_total': metricas['valor_total'],
         })
 
     # Agrupar apenas produtos paginados para exibição
@@ -655,33 +624,9 @@ def exportar_relatorio_produtos():
     if filtro_nacionalidade != 'TODAS':
         query = query.filter(func.upper(func.coalesce(Produto.nacionalidade, 'N/A')) == filtro_nacionalidade)
 
-    produtos = query.order_by(asc(Produto.data_chegada), asc(Produto.id)).all()
-    produto_ids = [p.id for p in produtos]
-
-    quantidade_vendida_por_produto = {}
-    lucro_realizado_por_produto = {}
-    if produto_ids:
-        vendas_agregadas = db.session.query(
-            Venda.produto_id,
-            func.sum(Venda.quantidade_venda).label('total_vendido')
-        ).filter(Venda.produto_id.in_(produto_ids)).group_by(Venda.produto_id).all()
-        for produto_id, total_vendido in vendas_agregadas:
-            quantidade_vendida_por_produto[produto_id] = int(total_vendido or 0)
-
-        lucros_agregados = db.session.query(
-            Venda.produto_id,
-            func.sum((Venda.preco_venda - Produto.preco_custo) * Venda.quantidade_venda).label('lucro_total')
-        ).join(Produto, Venda.produto_id == Produto.id)\
-         .filter(Venda.produto_id.in_(produto_ids))\
-         .group_by(Venda.produto_id).all()
-        for produto_id, lucro_total in lucros_agregados:
-            lucro_realizado_por_produto[produto_id] = Decimal(str(lucro_total or 0))
-
-    def _qtd_entrada_exibicao(produto):
-        qtd_vendida = quantidade_vendida_por_produto.get(produto.id, 0)
-        if produto.quantidade_entrada == 0 or produto.quantidade_entrada < (produto.estoque_atual + qtd_vendida):
-            return int((produto.estoque_atual or 0) + qtd_vendida)
-        return int(produto.quantidade_entrada or 0)
+    produtos = query.options(selectinload(Produto.vendas)).order_by(
+        asc(Produto.data_chegada), asc(Produto.id)
+    ).all()
 
     def _fmt_num(valor):
         try:
@@ -710,11 +655,12 @@ def exportar_relatorio_produtos():
     soma_lucro = Decimal('0.0')
 
     for produto in produtos:
-        qtd_entrada = _qtd_entrada_exibicao(produto)
+        metricas = produto.metricas_entrada()
+        qtd_entrada = int(metricas['quantidade_entrada'] or 0)
         preco = Decimal(str(produto.preco_custo or 0))
-        valor_total = preco * Decimal(str(qtd_entrada))
+        valor_total = Decimal(str(metricas['valor_total'] or 0))
         estoque_atual = int(produto.estoque_atual or 0)
-        lucro_realizado = Decimal(str(lucro_realizado_por_produto.get(produto.id, Decimal('0.0'))))
+        lucro_realizado = Decimal(str(metricas['lucro_realizado'] or 0))
 
         soma_qtd_entrada += qtd_entrada
         soma_valor_total += valor_total

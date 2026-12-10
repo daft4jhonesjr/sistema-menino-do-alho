@@ -3,7 +3,7 @@ import uuid
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import UserMixin
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 db = SQLAlchemy()
 
@@ -446,14 +446,90 @@ class Produto(db.Model):
         return sum(v.quantidade_venda for v in self.vendas)
 
     def lucro_realizado(self):
-        """Lucro sobre itens já vendidos: soma de (Preço Venda Real - Preço Custo) × Qtd por venda.
-        Usa preços reais da tabela Vendas. Sem vendas, retorna 0."""
-        return sum(v.calcular_lucro() for v in self.vendas)
+        """Soma de ``Venda.calcular_lucro()`` das vendas deste lote.
+
+        A regra oficial aplica comissão quando ``lucro_percentual > 0``
+        (total da venda × percentual / 100) e trata PERDA como custo negativo.
+        Sem vendas, retorna 0.
+        """
+        return sum((v.calcular_lucro() for v in self.vendas), Decimal('0'))
 
     def lucro_medio_por_unidade(self):
         """Lucro realizado / quantidade vendida. 0 se não houver vendas."""
         q = self.quantidade_vendida()
         return (self.lucro_realizado() / q) if q else 0.0
+
+    def _custo_decimal(self):
+        try:
+            return Decimal(str(self.preco_custo or 0))
+        except (ArithmeticError, TypeError, ValueError):
+            return Decimal('0')
+
+    def eh_item_pedido(self, vendas=None):
+        """Lote de operação somente pedido, sem custo de estoque físico.
+
+        Vale quando o caminhoneiro é ``PEDIDO`` ou quando o custo é zero
+        e já existe venda vinculada ao lote.
+        """
+        if (self.caminhoneiro or '').strip().upper() == 'PEDIDO':
+            return True
+        if self._custo_decimal() != 0:
+            return False
+        if vendas is None:
+            vendas = list(self.vendas or [])
+        return len(vendas) > 0
+
+    def quantidade_entrada_para_exibicao(self, quantidade_vendida):
+        """Quantidade de entrada mostrada na listagem.
+
+        Quando a entrada gravada é zero ou menor que o saldo mais o vendido,
+        exibe estoque atual + quantidade vendida. Caso contrário, a entrada original.
+        """
+        vendida = int(quantidade_vendida or 0)
+        if self.quantidade_entrada == 0 or self.quantidade_entrada < (self.estoque_atual + vendida):
+            return self.estoque_atual + vendida
+        return self.quantidade_entrada
+
+    def metricas_entrada(self):
+        """Valor total, lucro, faturamento e margem da linha de Entrada de Produtos.
+
+        Lucro usa ``Venda.calcular_lucro()``. Faturamento é a soma de
+        ``Venda.calcular_total()`` (PERDA já entra como zero).
+
+        Valor total de item pedido é o faturamento das vendas. Estoque físico
+        (``preco_custo > 0`` e caminhoneiro diferente de PEDIDO) permanece
+        quantidade de entrada × preço de custo.
+
+        Margem = lucro realizado / faturamento × 100, ou 0 quando não há
+        faturamento.
+        """
+        vendas = list(self.vendas or [])
+        lucro = sum((venda.calcular_lucro() for venda in vendas), Decimal('0'))
+        faturamento = sum((venda.calcular_total() for venda in vendas), Decimal('0'))
+        qtd_vendida = sum(int(venda.quantidade_venda or 0) for venda in vendas)
+        qtd_entrada = self.quantidade_entrada_para_exibicao(qtd_vendida)
+        if self.eh_item_pedido(vendas):
+            valor_total = faturamento
+        else:
+            valor_total = self._custo_decimal() * Decimal(str(qtd_entrada or 0))
+        if faturamento > 0:
+            margem = float(
+                ((lucro / faturamento) * Decimal('100')).quantize(
+                    Decimal('0.1'), rounding=ROUND_HALF_UP
+                )
+            )
+        else:
+            margem = 0.0
+        lucro_medio = (lucro / Decimal(qtd_vendida)) if qtd_vendida else Decimal('0')
+        return {
+            'quantidade_vendida': qtd_vendida,
+            'quantidade_entrada': qtd_entrada,
+            'lucro_realizado': lucro,
+            'faturamento_realizado': faturamento,
+            'valor_total': valor_total,
+            'margem': margem,
+            'lucro_medio': lucro_medio,
+        }
 
     def __repr__(self):
         return f'<Produto {self.nome_produto}>'

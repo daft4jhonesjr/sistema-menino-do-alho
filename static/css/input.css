@@ -65,6 +65,8 @@
 .z-\[70\] { z-index: 70; }
 .z-\[80\] { z-index: 80; }
 .z-\[100\] { z-index: 100; }
+/* Novo Fornecedor abre por cima da gaveta de produtos (overlay z-9998, painel z-9999). */
+.z-\[10000\] { z-index: 10000; }
 
 /* Pilha de alertas: fixa no canto direito, acima do rodapé, sem esticar na largura da tela.
    touch-action: pan-y preserva a rolagem vertical no iOS/WebKit e libera o swipe horizontal ao JS. */
