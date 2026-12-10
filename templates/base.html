@@ -2351,6 +2351,8 @@
 
             tables.forEach(function(table, tableIndex) {
                 var disableResize =
+                    table.id === 'tabela-fornecedores' ||
+                    (table.closest && table.closest('#fornecedores-view-list')) ||
                     table.classList.contains('no-resize') ||
                     table.getAttribute('data-disable-resize') === 'true' ||
                     table.classList.contains('tabela-produtos');
@@ -2415,6 +2417,8 @@
 
             tables.forEach(function(table, tableIndex) {
                 var disableHide =
+                    table.id === 'tabela-fornecedores' ||
+                    (table.closest && table.closest('#fornecedores-view-list')) ||
                     table.classList.contains('no-hide-cols') ||
                     table.classList.contains('no-resize') ||
                     table.getAttribute('data-disable-hide-cols') === 'true' ||

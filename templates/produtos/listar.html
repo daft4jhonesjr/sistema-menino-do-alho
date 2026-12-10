@@ -20,6 +20,46 @@
         white-space: nowrap !important;
         min-width: max-content !important;
     }
+    /* Gaveta de fornecedores: larga o bastante para a tabela, sem alterar as outras ações */
+    #modal-nova-entrada-wrap[data-acao="fornecedores"] {
+        width: 100%;
+        max-width: 72rem;
+    }
+    #fornecedores-view-list {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    #tabela-fornecedores {
+        table-layout: auto !important;
+        width: 100%;
+    }
+    #tabela-fornecedores th,
+    #tabela-fornecedores td {
+        white-space: nowrap;
+        overflow: visible;
+        text-overflow: clip;
+        max-width: none;
+    }
+    #tabela-fornecedores .resizer,
+    #tabela-fornecedores .hide-col-icon {
+        display: none !important;
+    }
+    #tabela-fornecedores input.edit-mode,
+    #tabela-fornecedores select.edit-mode {
+        field-sizing: content;
+        width: 100%;
+        max-width: none;
+    }
+    #tabela-fornecedores input[name="nome"] { min-width: 220px; }
+    #tabela-fornecedores input[name="razao_social"] { min-width: 260px; }
+    #tabela-fornecedores input[name="cnpj"] { min-width: 175px; }
+    #tabela-fornecedores select[name="modelo_operacao"] { min-width: 140px; }
+    #tabela-fornecedores div.edit-mode {
+        min-width: 220px;
+        white-space: normal;
+    }
 </style>
 {% endblock %}
 
@@ -790,7 +830,7 @@
     {%- endmacro %}
 
     <div id="modal-lista-fornecedores" data-gaveta-painel="fornecedores" class="hidden flex-col flex-1 min-h-0" data-view-mode="list">
-        <div class="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-4 min-w-0 bg-white dark:bg-slate-900">
+        <div class="flex-1 overflow-y-auto overflow-x-auto p-4 space-y-4 min-w-0 bg-white dark:bg-slate-900">
             <button type="button" onclick="abrirModalNovoFornecedor()" class="w-full inline-flex justify-center items-center px-4 py-2.5 border border-transparent text-sm font-medium rounded-xl shadow-sm text-white bg-emerald-600 hover:bg-emerald-700 focus:outline-none">
                 <i data-lucide="plus" class="w-4 h-4 mr-2"></i> Novo Fornecedor
             </button>
@@ -825,43 +865,43 @@
                 </div>
             </div>
 
-            <div id="fornecedores-view-list" class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 transition-opacity duration-200">
-                <table class="w-full text-sm text-left min-w-[36rem]">
+            <div id="fornecedores-view-list" class="w-full min-w-0 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 transition-opacity duration-200">
+                <table id="tabela-fornecedores" class="table-auto w-full text-sm text-left no-resize" data-disable-resize="true" data-disable-hide-cols="true">
                     <thead class="text-xs text-slate-500 uppercase bg-slate-100 dark:bg-slate-900 dark:text-slate-400">
                         <tr>
-                            <th class="px-4 py-3">Nome Fantasia</th>
-                            <th class="px-4 py-3">Razão Social</th>
-                            <th class="px-4 py-3">CNPJ</th>
-                            <th class="px-4 py-3">Modo</th>
-                            <th class="px-4 py-3">Tipos</th>
-                            <th class="px-4 py-3 text-right">Ações</th>
+                            <th class="px-4 py-3 whitespace-nowrap">Nome Fantasia</th>
+                            <th class="px-4 py-3 whitespace-nowrap">Razão Social</th>
+                            <th class="px-4 py-3 whitespace-nowrap">CNPJ</th>
+                            <th class="px-4 py-3 whitespace-nowrap">Modo</th>
+                            <th class="px-4 py-3 whitespace-nowrap">Tipos</th>
+                            <th class="px-4 py-3 whitespace-nowrap text-right">Ações</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for fornecedor in fornecedores %}
                         {% set modo = 'PEDIDO' if (fornecedor.modelo_operacao or '')|upper == 'PEDIDO' else 'ESTOQUE' %}
                         <tr class="border-b dark:border-slate-700 group transition-colors hover:bg-slate-50 dark:hover:bg-slate-700/50" data-fornecedor-id="{{ fornecedor.id }}" data-modelo-operacao="{{ modo }}">
-                            <td class="px-4 py-3">
+                            <td class="px-4 py-3 whitespace-nowrap">
                                 <span class="display-mode font-bold text-slate-800 dark:text-slate-200">{{ fornecedor.nome }}</span>
                                 <input
                                     type="text"
                                     name="nome"
                                     value="{{ fornecedor.nome }}"
                                     data-original="{{ fornecedor.nome }}"
-                                    class="edit-mode hidden w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-2 py-1 text-sm focus:border-blue-500 focus:outline-none uppercase"
+                                    class="edit-mode hidden w-full min-w-[220px] rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-2 py-1 text-sm focus:border-blue-500 focus:outline-none uppercase"
                                 >
                             </td>
-                            <td class="px-4 py-3">
+                            <td class="px-4 py-3 whitespace-nowrap">
                                 <span class="display-mode text-slate-600 dark:text-slate-400">{{ fornecedor.razao_social or '--' }}</span>
                                 <input
                                     type="text"
                                     name="razao_social"
                                     value="{{ fornecedor.razao_social or '' }}"
                                     data-original="{{ fornecedor.razao_social or '' }}"
-                                    class="edit-mode hidden w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-2 py-1 text-sm focus:border-blue-500 focus:outline-none uppercase"
+                                    class="edit-mode hidden w-full min-w-[260px] rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-2 py-1 text-sm focus:border-blue-500 focus:outline-none uppercase"
                                 >
                             </td>
-                            <td class="px-4 py-3">
+                            <td class="px-4 py-3 whitespace-nowrap">
                                 <span class="display-mode text-slate-600 dark:text-slate-400">{{ fornecedor.cnpj or '--' }}</span>
                                 <input
                                     type="text"
@@ -869,21 +909,21 @@
                                     value="{{ fornecedor.cnpj or '' }}"
                                     data-original="{{ fornecedor.cnpj or '' }}"
                                     maxlength="18"
-                                    class="edit-mode hidden w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-2 py-1 text-sm focus:border-blue-500 focus:outline-none input-cnpj"
+                                    class="edit-mode hidden w-full min-w-[175px] rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-2 py-1 text-sm focus:border-blue-500 focus:outline-none input-cnpj"
                                 >
                             </td>
-                            <td class="px-4 py-3">
+                            <td class="px-4 py-3 whitespace-nowrap">
                                 <span class="display-mode fornecedor-modo-display">{{ badge_modelo_operacao(modo) }}</span>
                                 <select
                                     name="modelo_operacao"
                                     data-original="{{ modo }}"
-                                    class="edit-mode hidden w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+                                    class="edit-mode hidden w-full min-w-[140px] rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-2 py-1 text-sm focus:border-blue-500 focus:outline-none"
                                 >
                                     <option value="ESTOQUE" {% if modo != 'PEDIDO' %}selected{% endif %}>Estoque (Entrada e saída física)</option>
                                     <option value="PEDIDO" {% if modo == 'PEDIDO' %}selected{% endif %}>Somente Pedido (Apenas saída, sem entrada física)</option>
                                 </select>
                             </td>
-                            <td class="px-4 py-3">
+                            <td class="px-4 py-3 whitespace-nowrap">
                                 <span class="display-mode text-slate-600 dark:text-slate-400 fornecedor-tipos-display">
                                     {% if fornecedor.tipos_produtos %}
                                         {% for t in fornecedor.tipos_produtos %}{{ t.nome }}{% if not loop.last %}, {% endif %}{% endfor %}
@@ -891,7 +931,7 @@
                                         --
                                     {% endif %}
                                 </span>
-                                <div class="edit-mode hidden space-y-1 max-h-28 overflow-y-auto rounded-md border border-slate-200 dark:border-slate-700 p-2">
+                                <div class="edit-mode hidden space-y-1 max-h-28 overflow-y-auto whitespace-normal min-w-[220px] rounded-md border border-slate-200 dark:border-slate-700 p-2">
                                     {% for tipo in tipos %}
                                     <label class="inline-flex items-center gap-1 text-xs text-slate-700 dark:text-slate-200 mr-2">
                                         <input
@@ -907,7 +947,7 @@
                                     {% endfor %}
                                 </div>
                             </td>
-                            <td class="px-4 py-3 text-right w-24">
+                            <td class="px-4 py-3 whitespace-nowrap text-right">
                                 <div class="display-mode flex justify-end gap-3">
                                     <button
                                         type="button"
@@ -2159,10 +2199,20 @@ window.getTipoConfigPorSelect = function(selectEl) {
     };
     var acaoAtual = null;
 
+    function aplicarLarguraGaveta(acao) {
+        if (!wrap) return;
+        var ampla = acao === 'fornecedores';
+        wrap.classList.toggle('max-w-md', !ampla);
+        wrap.classList.toggle('max-w-6xl', ampla);
+    }
+
     function aplicarPainel(acao) {
         acaoAtual = acao || 'entrada';
         window.gavetaAcaoAtual = acaoAtual;
-        if (wrap) wrap.setAttribute('data-acao', acaoAtual);
+        if (wrap) {
+            wrap.setAttribute('data-acao', acaoAtual);
+            aplicarLarguraGaveta(acaoAtual);
+        }
 
         var meta = GAVETA_ACOES[acaoAtual] || GAVETA_ACOES.entrada;
         var tituloEl = document.getElementById('gaveta-acoes-titulo-texto');
@@ -2299,6 +2349,7 @@ window.getTipoConfigPorSelect = function(selectEl) {
             acaoAtual = null;
             window.gavetaAcaoAtual = null;
             if (wrap) wrap.setAttribute('data-acao', '');
+            aplicarLarguraGaveta('');
             return;
         }
 
@@ -2349,6 +2400,7 @@ window.getTipoConfigPorSelect = function(selectEl) {
         acaoAtual = null;
         window.gavetaAcaoAtual = null;
         if (wrap) wrap.setAttribute('data-acao', '');
+        aplicarLarguraGaveta('');
     }
 
     window.abrirGavetaAcoes = abrir;
@@ -3173,6 +3225,87 @@ function htmlBadgeModoOperacao(modo) {
     return '<span class="fornecedor-modo-badge inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300" data-modo="ESTOQUE">Estoque</span>';
 }
 
+var PISO_LARGURA_CAMPO_FORNECEDOR = {
+    nome: 220,
+    razao_social: 260,
+    cnpj: 175,
+    modelo_operacao: 140
+};
+
+function medirLarguraCampoFornecedor(el, texto) {
+    var piso = PISO_LARGURA_CAMPO_FORNECEDOR[el.name] || 140;
+    var canvas = medirLarguraCampoFornecedor._canvas || (medirLarguraCampoFornecedor._canvas = document.createElement('canvas'));
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return piso;
+    var cs = window.getComputedStyle(el);
+    ctx.font = (cs.font && cs.font !== '') ? cs.font : '14px sans-serif';
+    var amostra = String(texto || '');
+    if (cs.textTransform === 'uppercase') amostra = amostra.toUpperCase();
+    var folga = el.tagName === 'SELECT' ? 52 : 40;
+    return Math.max(piso, Math.ceil(ctx.measureText(amostra).width) + folga);
+}
+
+function ajustarLarguraCampoFornecedor(el) {
+    if (!el || el.type === 'checkbox' || el.type === 'hidden' || el.type === 'radio') return;
+    var texto = '';
+    if (el.tagName === 'SELECT') {
+        var opt = el.options[el.selectedIndex];
+        texto = opt ? opt.text : '';
+    } else {
+        texto = el.value || '';
+        var piso = PISO_LARGURA_CAMPO_FORNECEDOR[el.name] || 140;
+        var minChars = Math.max(8, Math.round(piso / 10));
+        el.size = Math.max(minChars, String(texto).length + 1);
+    }
+    el.style.minWidth = medirLarguraCampoFornecedor(el, texto) + 'px';
+}
+
+function ligarAjusteLarguraFornecedores(raiz) {
+    var escopo = raiz || document.getElementById('tabela-fornecedores');
+    if (!escopo) return;
+    escopo.querySelectorAll('input.edit-mode, select.edit-mode').forEach(function(el) {
+        ajustarLarguraCampoFornecedor(el);
+        if (el.dataset.autoLargura === '1') return;
+        el.dataset.autoLargura = '1';
+        el.addEventListener('input', function() { ajustarLarguraCampoFornecedor(el); });
+        el.addEventListener('change', function() { ajustarLarguraCampoFornecedor(el); });
+    });
+}
+
+function neutralizarResizeTabelaFornecedores() {
+    var table = document.getElementById('tabela-fornecedores');
+    if (!table) return;
+    table.classList.remove('resizable');
+    table.classList.add('table-auto', 'no-resize');
+    table.setAttribute('data-disable-resize', 'true');
+    table.setAttribute('data-disable-hide-cols', 'true');
+    table.querySelectorAll('.resizer, .hide-col-icon').forEach(function(el) { el.remove(); });
+    table.querySelectorAll('th, td').forEach(function(cell) {
+        cell.style.width = '';
+        if (cell.style.display === 'none') cell.style.display = '';
+    });
+    var restoreBtn = document.querySelector('#fornecedores-view-list') && document.querySelector('#fornecedores-view-list').previousElementSibling;
+    if (restoreBtn && restoreBtn.textContent && restoreBtn.textContent.indexOf('Restaurar Colunas') >= 0) {
+        restoreBtn.remove();
+    }
+    try {
+        var tables = document.querySelectorAll('table');
+        var index = Array.prototype.indexOf.call(tables, table);
+        if (index >= 0) {
+            var path = window.location.pathname;
+            localStorage.removeItem('tabela_tamanhos_' + path + '_' + index);
+            localStorage.removeItem('colunas_ocultas_' + path + '_' + index);
+            localStorage.removeItem('hidden_cols_fornecedores');
+        }
+    } catch (_) {}
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    ligarAjusteLarguraFornecedores();
+    // Roda depois do script global de colunas, que registra o listener no mesmo evento.
+    setTimeout(neutralizarResizeTabelaFornecedores, 0);
+});
+
 function toggleLinhaEdicao(btnElement, editando) {
     var tr = btnElement.closest('tr');
     if (!tr) return;
@@ -3194,9 +3327,16 @@ function ativarEdicaoLinha(btn) {
         if (cancelBtn) cancelarEdicaoLinha(cancelBtn);
     });
 
+    var tr = btn.closest('tr');
+    if (tr) ligarAjusteLarguraFornecedores(tr);
     toggleLinhaEdicao(btn, true);
-    var firstInput = btn.closest('tr').querySelector('input.edit-mode:not(.hidden)');
-    if (firstInput) firstInput.focus();
+    var firstInput = tr ? tr.querySelector('input.edit-mode:not(.hidden)') : null;
+    if (firstInput) {
+        firstInput.focus();
+        if (typeof firstInput.scrollIntoView === 'function') {
+            firstInput.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+    }
 }
 
 function cancelarEdicaoLinha(btn) {
