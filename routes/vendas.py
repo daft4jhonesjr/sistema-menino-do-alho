@@ -62,7 +62,7 @@ from sqlalchemy.orm import joinedload, selectinload
 import pandas as pd
 from werkzeug.utils import secure_filename
 
-from models import db, Cliente, Produto, Venda, Documento, LancamentoCaixa, Lembrete, ItemOrcamento, Fornecedor
+from models import db, Cliente, Produto, Venda, Documento, LancamentoCaixa, Lembrete, ItemOrcamento, Fornecedor, TipoProduto
 from quotes import frase_do_dia, FRASES
 from services.auth_utils import (
     tenant_required, admin_required, _is_ajax,
@@ -1411,23 +1411,39 @@ def _clientes_com_historico_nf(cliente_ids):
 # Rotas
 # ============================================================
 
+def _resolver_tipo_filtro_vendas():
+    """Aba de tipo da listagem. GERAL (padrão) não filtra produto.
+
+    ``tipo`` é o parâmetro atual. O link antigo ``filtro=bacalhau``
+    continua abrindo a aba BACALHAU. Qualquer outro ``filtro`` legado,
+    inclusive ``geral``, cai em GERAL — todos os pedidos.
+    """
+    bruto = (request.args.get('tipo') or '').strip()
+    if not bruto:
+        legado = (request.args.get('filtro') or '').strip().upper()
+        bruto = 'BACALHAU' if legado == 'BACALHAU' else 'GERAL'
+    tipo_filtro = bruto.upper()
+    if not tipo_filtro or tipo_filtro == 'GERAL':
+        return 'GERAL'
+    return tipo_filtro
+
+
 @vendas_bp.route('/vendas')
 def listar_vendas():
     """
     Lista vendas do ano ativo com filtros e agrupamento por pedido.
 
-    Query params: produto_id, cliente_id, filtro (geral|bacalhau),
-    ordenar_por, ordem_data, filtro_vencidos, forma_pagto.
+    Query params: produto_id, cliente_id, tipo (GERAL ou nome de TipoProduto;
+    ``filtro=bacalhau`` permanece aceito), ordenar_por, ordem_data,
+    filtro_vencidos, forma_pagto.
     """
     produto_id = request.args.get('produto_id', type=int)
     cliente_id = request.args.get('cliente_id', type=int)
     filtro_vencidos = request.args.get('filtro_vencidos', type=int) == 1
-    filtro = (request.args.get('filtro') or 'geral').strip().lower()
+    tipo_filtro = _resolver_tipo_filtro_vendas()
     forma_pagto = (request.args.get('forma_pagto') or 'Todas').strip().upper()
     if forma_pagto in ('', 'TODAS'):
         forma_pagto = 'TODAS'
-    if filtro not in ('geral', 'bacalhau'):
-        filtro = 'geral'
 
     ordenar_por = request.args.get('ordenar_por')
     sort = (request.args.get('sort') or '').strip().lower()
@@ -1447,15 +1463,12 @@ def listar_vendas():
         Venda.empresa_id == empresa_id_atual(),
         _ano_ini, _ano_fim,
     )
-    filtro_bacalhau_expr = or_(
-        Produto.nome_produto.ilike('%bacalhau%'),
-        Produto.tipo.ilike('%bacalhau%'),
-    )
-    subq_ids = subq_ids.join(Produto, Venda.produto_id == Produto.id)
-    if filtro == 'bacalhau':
-        subq_ids = subq_ids.filter(filtro_bacalhau_expr)
-    else:
-        subq_ids = subq_ids.filter(~filtro_bacalhau_expr)
+    # GERAL traz todos os pedidos. Um tipo específico restringe às vendas
+    # cujo Produto.tipo coincide (sem diferenciar maiúsculas).
+    if tipo_filtro != 'GERAL':
+        subq_ids = subq_ids.join(Produto, Venda.produto_id == Produto.id).filter(
+            func.upper(func.coalesce(Produto.tipo, '')) == tipo_filtro
+        )
     if produto_id:
         subq_ids = subq_ids.filter(Venda.produto_id == produto_id)
     if cliente_id:
@@ -1465,7 +1478,7 @@ def listar_vendas():
     # TOTALIZADORES (rodapé): universo COMPLETO dos filtros, sem LIMIT.
     # A listagem abaixo continua limitada para não explodir memória/HTML.
     # Regra de "Total a Receber": saldo (face - valor_pago) em linhas
-    # PENDENTE/PARCIAL, excluindo PERDA — alinhado ao KPI do Dashboard.
+    # PENDENTE/PARCIAL, excluindo PERDA, já restrito ao tipo_filtro ativo.
     # ------------------------------------------------------------------
     _valor_face_expr = Venda.preco_venda * Venda.quantidade_venda
     _saldo_devedor_expr = _valor_face_expr - func.coalesce(Venda.valor_pago, 0)
@@ -2458,6 +2471,11 @@ def listar_vendas():
         .all()
     )
     fornecedores_operacao = _mapa_operacao_fornecedores(fornecedores)
+    tipos_produto = (
+        query_tenant(TipoProduto)
+        .order_by(TipoProduto.nome.asc())
+        .all()
+    )
 
     return render_template(
         'vendas/listar.html',
@@ -2473,7 +2491,9 @@ def listar_vendas():
         ordenar_por=ordenar_por,
         sort=sort,
         forma_pagto=forma_pagto,
-        filtro=filtro,
+        filtro=tipo_filtro.lower(),
+        tipo_filtro=tipo_filtro,
+        tipos_produto=tipos_produto,
         filtro_vencidos=filtro_vencidos,
         nfs_multiplas=nfs_multiplas,
         graficos_data=graficos_data,

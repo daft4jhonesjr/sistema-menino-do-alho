@@ -4588,8 +4588,8 @@ def _contar_cobrancas_pendentes_visiveis():
     Diferenças históricas que geravam inconsistência (ex.: alerta 5 vs tabela 4):
     - A notificação contava **vendas** individuais; a tabela lista **pedidos**
       agrupados (cliente+NF+data / consumidor final).
-    - A listagem padrão (filtro=geral) exclui produtos de bacalhau; a contagem
-      antiga incluía todos.
+    - A aba Geral da listagem inclui todos os tipos de produto. Esta contagem
+      segue a mesma regra (não exclui Bacalhau nem outro tipo).
     - A listagem resolve ``data_vencimento`` via Documento (caminho_boleto)
       quando a venda não tem a data; o caminho admin antigo ignorava isso.
     - A situacao efetiva é a do **pedido agregado**, não a de cada linha.
@@ -4618,11 +4618,6 @@ def _contar_cobrancas_pendentes_visiveis():
             return 0
 
         _ano_ini, _ano_fim = filtro_ano_data_venda(ano_ativo, Venda.data_venda)
-        # Mesmo critério de listar_vendas com filtro=geral (default do link do alerta).
-        filtro_bacalhau_expr = or_(
-            Produto.nome_produto.ilike('%bacalhau%'),
-            Produto.tipo.ilike('%bacalhau%'),
-        )
 
         tipo_op_norm = func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA'))
         eh_perda = tipo_op_norm == 'PERDA'
@@ -4668,12 +4663,10 @@ def _contar_cobrancas_pendentes_visiveis():
                 func.min(Venda.caminho_boleto).label('caminho_repr'),
             )
             .select_from(Venda)
-            .join(Produto, Venda.produto_id == Produto.id)
             .join(Cliente, Venda.cliente_id == Cliente.id)
             .filter(
                 Venda.empresa_id == eid,
                 _ano_ini, _ano_fim,
-                ~filtro_bacalhau_expr,
             )
             .group_by(Venda.cliente_id, Venda.data_venda, is_consumidor_final, discriminador_pedido)
             .all()
