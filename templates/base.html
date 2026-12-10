@@ -2350,6 +2350,23 @@
             var tables = document.querySelectorAll('table');
 
             tables.forEach(function(table, tableIndex) {
+                var isCarrinho =
+                    table.id === 'tabela-carrinho' ||
+                    (table.closest && table.closest('#carrinho-tabela-wrap'));
+                if (isCarrinho) {
+                    table.classList.remove('resizable');
+                    table.classList.add('table-auto');
+                    table.querySelectorAll('.resizer').forEach(function(el) { el.remove(); });
+                    table.querySelectorAll('th, td').forEach(function(cell) {
+                        cell.style.width = '';
+                        cell.style.maxWidth = '';
+                    });
+                    try {
+                        localStorage.removeItem('tabela_tamanhos_' + window.location.pathname + '_' + tableIndex);
+                    } catch (eCart) {}
+                    return;
+                }
+
                 var disableResize =
                     table.id === 'tabela-fornecedores' ||
                     (table.closest && table.closest('#fornecedores-view-list')) ||

@@ -50,6 +50,29 @@
         justify-content: center !important;
         white-space: nowrap !important;
     }
+    /* Carrinho Atual: colunas no tamanho do conteúdo, sem corte nem resize */
+    #carrinho-tabela-wrap {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    #tabela-carrinho {
+        table-layout: auto !important;
+        width: max-content;
+        min-width: 100%;
+    }
+    #tabela-carrinho th,
+    #tabela-carrinho td {
+        white-space: nowrap !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
+        max-width: none !important;
+        width: auto !important;
+    }
+    #tabela-carrinho .resizer {
+        display: none !important;
+    }
     /* TomSelect (Cliente): remove borda do wrapper, mantém apenas no ts-control */
     .venda-input-group .ts-wrapper {
         min-height: 42px !important;
@@ -695,19 +718,19 @@
         <i data-lucide="shopping-bag" class="w-5 h-5 mr-2"></i>🛒 Carrinho Atual
     </h3>
     <div id="carrinho-vazio" class="py-6 text-center text-gray-500 dark:text-emerald-400 text-sm">Carrinho vazio. Adicione itens acima.</div>
-    <div id="carrinho-tabela-wrap" class="hidden w-full overflow-x-auto overflow-y-auto max-h-[40vh] custom-scrollbar rounded-lg border border-dashed border-emerald-200 dark:border-emerald-800">
-        <table class="min-w-full divide-y divide-emerald-200 dark:divide-emerald-800">
+    <div id="carrinho-tabela-wrap" class="hidden w-full max-w-full overflow-x-auto overflow-y-auto max-h-[40vh] custom-scrollbar rounded-lg border border-dashed border-emerald-200 dark:border-emerald-800">
+        <table id="tabela-carrinho" class="table-auto w-full min-w-max divide-y divide-emerald-200 dark:divide-emerald-800">
             <thead class="bg-emerald-100/60 dark:bg-emerald-900/40">
                 <tr>
-                    <th class="px-4 py-2 text-left text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase">Cliente</th>
-                    <th class="px-4 py-2 text-left text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase min-w-[280px] whitespace-normal break-words">Produto</th>
-                    <th class="px-4 py-2 text-left text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase">NF</th>
-                    <th class="px-4 py-2 text-right text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Qtd</th>
-                    <th class="px-4 py-2 text-right text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Preço</th>
-                    <th class="px-4 py-2 text-right text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Lucro</th>
-                    <th class="px-4 py-2 text-right text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Total</th>
-                    <th class="px-4 py-2 text-left text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase">Forma Pagto</th>
-                    <th class="px-4 py-2 w-12 whitespace-nowrap"></th>
+                    <th class="px-3 py-2 text-left text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Cliente</th>
+                    <th class="px-3 py-2 text-left text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Produto</th>
+                    <th class="px-3 py-2 text-left text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">NF</th>
+                    <th class="px-3 py-2 text-right text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Qtd</th>
+                    <th class="px-3 py-2 text-right text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Preço</th>
+                    <th class="px-3 py-2 text-right text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Lucro</th>
+                    <th class="px-3 py-2 text-right text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Total</th>
+                    <th class="px-3 py-2 text-left text-xs font-medium text-emerald-800 dark:text-emerald-300 uppercase whitespace-nowrap">Forma Pagto</th>
+                    <th class="px-3 py-2 whitespace-nowrap"></th>
                 </tr>
             </thead>
             <tbody id="carrinho-tbody" class="bg-white dark:bg-gray-800 divide-y divide-emerald-200 dark:divide-emerald-800"></tbody>
@@ -3594,30 +3617,30 @@ document.addEventListener('DOMContentLoaded', function() {
             var lucroClass = lucro > 0 ? 'text-emerald-600 dark:text-emerald-400 font-medium' : (lucro < 0 ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-amber-600 dark:text-amber-400 font-medium');
             var formaPagStr = (it.forma_pagamento && it.forma_pagamento.trim()) ? it.forma_pagamento : '-';
             var nfCell = isEditing
-                ? '<input type="text" class="edit-nf w-full rounded border border-gray-300 dark:border-gray-600 px-2 py-1 text-xs dark:bg-gray-700 dark:text-gray-100" value="' + _escAttr(it.nf || '') + '" />'
+                ? '<input type="text" class="edit-nf min-w-[6rem] rounded border border-gray-300 dark:border-gray-600 px-2 py-1 text-xs dark:bg-gray-700 dark:text-gray-100" value="' + _escAttr(it.nf || '') + '" />'
                 : (it.nf || '-');
             var qtdCell = isEditing
-                ? '<input type="number" min="1" class="edit-qtd w-20 rounded border border-gray-300 dark:border-gray-600 px-2 py-1 text-xs text-right dark:bg-gray-700 dark:text-gray-100" value="' + it.quantidade_venda + '" />'
+                ? '<input type="number" min="1" class="edit-qtd min-w-[4.5rem] rounded border border-gray-300 dark:border-gray-600 px-2 py-1 text-xs text-right dark:bg-gray-700 dark:text-gray-100" value="' + it.quantidade_venda + '" />'
                 : it.quantidade_venda;
             var precoCell = isEditing
-                ? '<input type="number" min="0" step="0.01" class="edit-preco w-24 rounded border border-gray-300 dark:border-gray-600 px-2 py-1 text-xs text-right dark:bg-gray-700 dark:text-gray-100" value="' + (Number(it.preco_venda || 0).toFixed(2)) + '"' + (String(it.tipo_operacao || 'VENDA').toUpperCase() === 'PERDA' ? ' readonly' : '') + ' />'
+                ? '<input type="number" min="0" step="0.01" class="edit-preco min-w-[6rem] rounded border border-gray-300 dark:border-gray-600 px-2 py-1 text-xs text-right dark:bg-gray-700 dark:text-gray-100" value="' + (Number(it.preco_venda || 0).toFixed(2)) + '"' + (String(it.tipo_operacao || 'VENDA').toUpperCase() === 'PERDA' ? ' readonly' : '') + ' />'
                 : precoStr;
             var lucroCell = isEditing
-                ? '<input type="number" min="0" step="0.01" class="edit-lucro w-20 rounded border border-gray-300 dark:border-gray-600 px-2 py-1 text-xs text-right dark:bg-gray-700 dark:text-gray-100" placeholder="%" value="' + lucroPercentualStr + '" />'
+                ? '<input type="number" min="0" step="0.01" class="edit-lucro min-w-[4.5rem] rounded border border-gray-300 dark:border-gray-600 px-2 py-1 text-xs text-right dark:bg-gray-700 dark:text-gray-100" placeholder="%" value="' + lucroPercentualStr + '" />'
                 : lucroStr;
             var editarOuSalvarBtn = isEditing
                 ? '<button type="button" class="carrinho-salvar text-emerald-600 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 inline-flex p-1 rounded hover:bg-emerald-50 dark:hover:bg-emerald-900/30" data-index="' + i + '" title="Salvar edição"><i data-lucide="check" class="w-4 h-4"></i></button>'
                 : '<button type="button" class="carrinho-editar text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 inline-flex p-1 rounded hover:bg-blue-50 dark:hover:bg-blue-900/30" data-index="' + i + '" title="Editar item"><i data-lucide="pencil" class="w-4 h-4"></i></button>';
             tr.innerHTML =
-                '<td class="px-4 py-2 text-sm font-medium text-gray-900 dark:text-gray-100">' + (it.cliente_nome || '-') + '</td>' +
-                '<td class="px-4 py-2 text-sm text-gray-900 dark:text-gray-100 min-w-[280px] whitespace-normal break-words">' + (it.produto_nome || '-') + '</td>' +
-                '<td class="px-4 py-2 text-sm text-gray-900 dark:text-gray-100">' + nfCell + '</td>' +
-                '<td class="px-4 py-2 text-sm text-gray-900 dark:text-gray-100 text-right whitespace-nowrap">' + qtdCell + '</td>' +
-                '<td class="px-4 py-2 text-sm text-gray-900 dark:text-gray-100 text-right whitespace-nowrap">' + precoCell + '</td>' +
-                '<td class="px-4 py-2 text-sm text-right whitespace-nowrap ' + lucroClass + '">' + lucroCell + '</td>' +
-                '<td class="px-4 py-2 text-sm font-bold text-gray-900 dark:text-gray-100 text-right whitespace-nowrap">' + totalStr + '</td>' +
-                '<td class="px-4 py-2 text-sm text-gray-900 dark:text-gray-100"><span class="px-2 py-0.5 text-xs rounded ' + (formaPagStr !== '-' ? 'bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-300' : 'text-gray-400 dark:text-gray-500') + '">' + formaPagStr + '</span></td>' +
-                '<td class="px-4 py-2 text-right whitespace-nowrap"><div class="inline-flex items-center gap-1">' + editarOuSalvarBtn + '<button type="button" class="carrinho-remover text-red-600 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 inline-flex p-1 rounded hover:bg-red-50 dark:hover:bg-red-900/30" data-index="' + i + '" title="Remover do carrinho"><i data-lucide="trash-2" class="w-4 h-4"></i></button></div></td>';
+                '<td class="px-3 py-2 text-sm font-medium text-gray-900 dark:text-gray-100 whitespace-nowrap">' + (it.cliente_nome || '-') + '</td>' +
+                '<td class="px-3 py-2 text-sm text-gray-900 dark:text-gray-100 whitespace-nowrap">' + (it.produto_nome || '-') + '</td>' +
+                '<td class="px-3 py-2 text-sm text-gray-900 dark:text-gray-100 whitespace-nowrap">' + nfCell + '</td>' +
+                '<td class="px-3 py-2 text-sm text-gray-900 dark:text-gray-100 text-right whitespace-nowrap">' + qtdCell + '</td>' +
+                '<td class="px-3 py-2 text-sm text-gray-900 dark:text-gray-100 text-right whitespace-nowrap">' + precoCell + '</td>' +
+                '<td class="px-3 py-2 text-sm text-right whitespace-nowrap ' + lucroClass + '">' + lucroCell + '</td>' +
+                '<td class="px-3 py-2 text-sm font-bold text-gray-900 dark:text-gray-100 text-right whitespace-nowrap">' + totalStr + '</td>' +
+                '<td class="px-3 py-2 text-sm text-gray-900 dark:text-gray-100 whitespace-nowrap"><span class="px-2 py-0.5 text-xs rounded whitespace-nowrap ' + (formaPagStr !== '-' ? 'bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-300' : 'text-gray-400 dark:text-gray-500') + '">' + formaPagStr + '</span></td>' +
+                '<td class="px-3 py-2 text-right whitespace-nowrap"><div class="inline-flex items-center gap-1 whitespace-nowrap">' + editarOuSalvarBtn + '<button type="button" class="carrinho-remover text-red-600 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 inline-flex p-1 rounded hover:bg-red-50 dark:hover:bg-red-900/30" data-index="' + i + '" title="Remover do carrinho"><i data-lucide="trash-2" class="w-4 h-4"></i></button></div></td>';
             carrinhoTbody.appendChild(tr);
         }
         var brutoEl = document.getElementById('carrinho-total-bruto');
