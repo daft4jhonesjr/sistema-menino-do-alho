@@ -61,7 +61,7 @@ def _get_client_ip():
     return ip or get_remote_address()
 
 
-# Rate Limiting global. Defaults: 200/dia, 50/hora — limites largos por
+# Rate Limiting global. Defaults: 3000/dia, 300/hora — limites largos por
 # IP, suficientes para uso humano normal sem incomodar o usuário, mas que
 # barram scrapers e brute-force massivos. Limites mais agressivos (ex.
 # falhas de senha em /login POST) são aplicados nas próprias rotas.
@@ -73,7 +73,7 @@ def _get_client_ip():
 # em runtime (sem reaproveitar o objeto em múltiplos processos/workers).
 limiter = Limiter(
     key_func=_get_client_ip,
-    default_limits=['200 per day', '100 per hour'],
+    default_limits=['3000 per day', '300 per hour'],
 )
 
 
