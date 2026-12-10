@@ -4763,6 +4763,34 @@ def _documento_serve_faturadora(doc, fat_atual, conflito_fat):
     return not conflito_fat
 
 
+def _tipo_confirmado_caminho(caminho, tipo_coluna, origem):
+    """Relê o PDF e devolve BOLETO ou NOTA_FISCAL antes de copiar o caminho.
+
+    Um boleto gravado por engano em ``caminho_nf`` não é clonado como nota.
+    """
+    from app import _resolver_tipo_vinculo
+    c = (caminho or '').strip()
+    declarado = tipo_coluna
+    if c:
+        doc = query_documentos_tenant().filter(
+            or_(
+                Documento.caminho_arquivo == c,
+                Documento.url_arquivo == c,
+            )
+        ).first()
+        if doc is not None and (doc.tipo or '').strip():
+            declarado = doc.tipo
+    tipo, _motivo = _resolver_tipo_vinculo(
+        caminho=c or None,
+        tipo_declarado=declarado,
+        nome_arquivo=os.path.basename(c) if c else None,
+        origem=origem,
+    )
+    if tipo in ('BOLETO', 'NOTA_FISCAL'):
+        return tipo
+    return 'BOLETO' if (declarado or '').strip().upper() == 'BOLETO' else 'NOTA_FISCAL'
+
+
 def _precisa_clonar_caminho(caminho):
     """Precisa clonar se estiver em branco OU for caminho órfão (sem Documento).
 
@@ -4850,15 +4878,29 @@ def clonar_documentos_por_nf(id):
         outra_cn = (outra.caminho_nf or '').strip()
         outra_cb = (outra.caminho_boleto or '').strip()
 
-        if precisa_nf and not cn_fonte and outra_cn and _documento_existe_para_caminho(outra_cn):
-            cn_fonte = outra_cn
-            fonte_id = outra.id
+        if outra_cn and _documento_existe_para_caminho(outra_cn):
+            tipo_cn = _tipo_confirmado_caminho(outra_cn, 'NOTA_FISCAL', 'clonar_documentos')
+            if tipo_cn == 'BOLETO':
+                if precisa_boleto and not cb_fonte:
+                    cb_fonte = outra_cn
+                    fonte_id = fonte_id or outra.id
+                    if outra.data_vencimento and not venc_fonte:
+                        venc_fonte = outra.data_vencimento
+            elif precisa_nf and not cn_fonte:
+                cn_fonte = outra_cn
+                fonte_id = outra.id
 
-        if precisa_boleto and not cb_fonte and outra_cb and _documento_existe_para_caminho(outra_cb):
-            cb_fonte = outra_cb
-            fonte_id = fonte_id or outra.id
-            if outra.data_vencimento:
-                venc_fonte = outra.data_vencimento
+        if outra_cb and _documento_existe_para_caminho(outra_cb):
+            tipo_cb = _tipo_confirmado_caminho(outra_cb, 'BOLETO', 'clonar_documentos')
+            if tipo_cb == 'NOTA_FISCAL':
+                if precisa_nf and not cn_fonte:
+                    cn_fonte = outra_cb
+                    fonte_id = fonte_id or outra.id
+            elif precisa_boleto and not cb_fonte:
+                cb_fonte = outra_cb
+                fonte_id = fonte_id or outra.id
+                if outra.data_vencimento and not venc_fonte:
+                    venc_fonte = outra.data_vencimento
 
         if (not precisa_nf or cn_fonte) and (not precisa_boleto or cb_fonte):
             break
@@ -4888,11 +4930,16 @@ def clonar_documentos_por_nf(id):
             if not caminho_doc:
                 continue
             tipo = (doc.tipo or '').strip().upper()
-            if tipo == 'BOLETO':
+            tipo_real = _tipo_confirmado_caminho(
+                caminho_doc,
+                'BOLETO' if tipo == 'BOLETO' else 'NOTA_FISCAL',
+                'clonar_documentos',
+            )
+            if tipo_real == 'BOLETO':
                 if precisa_boleto and not cb_fonte:
                     cb_fonte = caminho_doc
                     fonte_id = fonte_id or getattr(doc, 'venda_id', None)
-                    if getattr(doc, 'data_vencimento', None):
+                    if getattr(doc, 'data_vencimento', None) and not venc_fonte:
                         venc_fonte = doc.data_vencimento
             elif precisa_nf and not cn_fonte:
                 cn_fonte = caminho_doc
@@ -4933,17 +4980,22 @@ def clonar_documentos_por_nf(id):
     copiou_nf = False
     copiou_boleto = False
 
+    from app import _gravar_caminhos_documento
     for alvo in alvos:
         if cn_fonte and _precisa_clonar_caminho(alvo.caminho_nf):
-            alvo.caminho_nf = cn_fonte
+            _gravar_caminhos_documento([alvo], 'NOTA_FISCAL', cn_fonte)
             arquivos_copiados += 1
             copiou_nf = True
         if cb_fonte and _precisa_clonar_caminho(alvo.caminho_boleto):
-            alvo.caminho_boleto = cb_fonte
+            _gravar_caminhos_documento(
+                [alvo],
+                'BOLETO',
+                cb_fonte,
+                data_vencimento=venc_fonte if not alvo.data_vencimento else None,
+                ler_vencimento=not alvo.data_vencimento and venc_fonte is None,
+            )
             arquivos_copiados += 1
             copiou_boleto = True
-            if venc_fonte and not alvo.data_vencimento:
-                alvo.aplicar_vencimento_e_prazo(venc_fonte)
 
     if arquivos_copiados <= 0:
         return jsonify({
@@ -4993,14 +5045,15 @@ def clonar_documentos_por_nf(id):
 
 @vendas_bp.route('/api/vendas/<int:id>/upload_manual_nf', methods=['POST'])
 def upload_manual_nf(id):
-    """Recebe um PDF enviado manualmente pelo usuário e o vincula como NF à venda/pedido.
+    """Recebe um PDF na linha da venda e decide o ícone pelo conteúdo.
 
-    Pula a fila de OCR — útil para layouts não reconhecidos automaticamente.
-    Salva o arquivo em ``documentos_entrada/notas_fiscais/`` (disco local) e,
-    se o Cloudinary estiver configurado, envia uma cópia para a nuvem.
-    Atualiza ``caminho_nf`` em todas as vendas do pedido e registra o
-    ``Documento`` no banco.
+    A mesma classificação dos documentos recebidos pelo bot escolhe a coluna:
+    boleto grava ``caminho_boleto`` (com vencimento e prazo); nota fiscal
+    grava ``caminho_nf``. Layout não reconhecido continua como nota fiscal,
+    que é o papel deste botão quando o OCR não identifica o DANFE.
     """
+    from app import _gravar_caminhos_documento, _processar_pdf, _resolver_tipo_vinculo
+
     venda = query_tenant(Venda).filter_by(id=id).first_or_404()
     if not _usuario_pode_gerenciar_venda(venda):
         return _resposta_sem_permissao()
@@ -5014,6 +5067,7 @@ def upload_manual_nf(id):
         return jsonify({'status': 'error', 'mensagem': 'Apenas arquivos PDF são aceitos.'}), 400
 
     # ── Montar caminho de destino ──────────────────────────────────────────
+    import shutil
     import uuid as _uuid_mod
     sufixo = _uuid_mod.uuid4().hex[:8]
     nome_base, _ = os.path.splitext(nome_original)
@@ -5023,13 +5077,46 @@ def upload_manual_nf(id):
     os.makedirs(pasta_nfs, exist_ok=True)
 
     caminho_absoluto = os.path.join(pasta_nfs, nome_final)
-    caminho_relativo = os.path.join('documentos_entrada', 'notas_fiscais', nome_final)
-
     try:
         arquivo.save(caminho_absoluto)
     except Exception as exc:
         current_app.logger.error(f'[upload_manual_nf] Erro ao salvar arquivo: {exc}')
         return jsonify({'status': 'error', 'mensagem': 'Falha ao salvar o arquivo no servidor.'}), 500
+
+    tipo_final, motivo_tipo = _resolver_tipo_vinculo(
+        caminho=caminho_absoluto,
+        tipo_declarado='NOTA_FISCAL',
+        nome_arquivo=nome_final,
+        origem='upload_manual_nf',
+    )
+    if tipo_final not in ('BOLETO', 'NOTA_FISCAL'):
+        tipo_final = 'NOTA_FISCAL'
+    subpasta = 'boletos' if tipo_final == 'BOLETO' else 'notas_fiscais'
+    if tipo_final == 'BOLETO':
+        pasta_boletos = os.path.join(current_app.root_path, 'documentos_entrada', 'boletos')
+        os.makedirs(pasta_boletos, exist_ok=True)
+        destino = os.path.join(pasta_boletos, nome_final)
+        try:
+            shutil.move(caminho_absoluto, destino)
+            caminho_absoluto = destino
+        except Exception as exc_move:
+            current_app.logger.warning(
+                '[upload_manual_nf] Não foi possível mover o boleto para a pasta de boletos: %s',
+                exc_move,
+            )
+            subpasta = 'notas_fiscais'
+    caminho_relativo = os.path.join('documentos_entrada', subpasta, nome_final)
+
+    data_vencimento = None
+    if tipo_final == 'BOLETO':
+        try:
+            dados_pdf = _processar_pdf(caminho_absoluto, 'BOLETO') or {}
+            data_vencimento = dados_pdf.get('data_vencimento')
+        except Exception as exc_pdf:
+            current_app.logger.warning(
+                '[upload_manual_nf] Falha ao ler vencimento do boleto: %s',
+                exc_pdf,
+            )
 
     # ── Upload opcional para Cloudinary ───────────────────────────────────
     url_nuvem = None
@@ -5045,7 +5132,7 @@ def upload_manual_nf(id):
             _TIMEOUT = current_app.config.get('EXTERNAL_TIMEOUT', 30)
             res_cld = _cld_uploader.upload(
                 caminho_absoluto,
-                folder='menino_do_alho/notas_fiscais',
+                folder=f'menino_do_alho/{subpasta}',
                 resource_type='raw',
                 timeout=_TIMEOUT,
             )
@@ -5069,9 +5156,10 @@ def upload_manual_nf(id):
             caminho_arquivo=caminho_relativo,
             url_arquivo=url_nuvem,
             public_id=public_id_nuvem,
-            tipo='NOTA_FISCAL',
+            tipo=tipo_final,
             numero_nf=nf_venda,
             nf_extraida=nf_venda,
+            data_vencimento=data_vencimento if tipo_final == 'BOLETO' else None,
             venda_id=venda.id,
             usuario_id=usuario_id,
             empresa_id=empresa_id,
@@ -5079,22 +5167,28 @@ def upload_manual_nf(id):
         db.session.add(documento)
         db.session.flush()  # garante documento.id antes do commit
 
-        for vv in vendas_pedido:
-            vv.caminho_nf = path_persistido
+        _gravar_caminhos_documento(
+            vendas_pedido,
+            tipo_final,
+            path_persistido,
+            data_vencimento=data_vencimento if tipo_final == 'BOLETO' else None,
+            ler_vencimento=tipo_final == 'BOLETO' and data_vencimento is None,
+        )
 
         _sincronizar_documentos_pendentes_apos_vinculo(
             venda,
-            'NOTA_FISCAL',
+            tipo_final,
             path=path_persistido,
             numero_nf=nf_venda or getattr(documento, 'numero_nf', None),
         )
 
         db.session.commit()
         limpar_cache_dashboard()
+        rotulo = 'boleto' if tipo_final == 'BOLETO' else 'NF'
         registrar_log(
             'EDITAR',
             'VENDAS',
-            f'Upload manual de NF para venda#{id}: {nome_final}',
+            f'Upload manual de {rotulo} para venda#{id}: {nome_final}. Motivo: {motivo_tipo}',
         )
     except Exception as exc_db:
         db.session.rollback()
@@ -5106,11 +5200,16 @@ def upload_manual_nf(id):
         current_app.logger.error(f'[upload_manual_nf] Erro ao salvar no banco: {exc_db}')
         return jsonify({'status': 'error', 'mensagem': 'Falha ao registrar o documento no banco de dados.'}), 500
 
+    if tipo_final == 'BOLETO':
+        mensagem = 'Boleto identificado no PDF e vinculado ao pedido.'
+    else:
+        mensagem = 'Nota fiscal vinculada ao pedido.'
     return jsonify({
         'status': 'success',
         'ok': True,
-        'mensagem': 'Upload e vínculo realizados com sucesso!',
+        'mensagem': mensagem,
         'arquivo': nome_final,
+        'tipo': 'boleto' if tipo_final == 'BOLETO' else 'nf',
     })
 
 

@@ -1374,73 +1374,290 @@ def _extrair_texto_primeira_pagina(caminho_arquivo):
         return ""
 
 
+def _texto_classificacao_upper(texto):
+    """Maiúsculas sem acento, para comparar rótulos de boleto e DANFE."""
+    u = (texto or '').upper()
+    return u.translate(str.maketrans(
+        'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇ',
+        'AAAAAEEEEIIIIOOOOOUUUUC',
+    ))
+
+
+# Linha digitável FEBRABAN para classificação. Não reutiliza
+# ``_RE_LINHA_DIGITAVEL``, que já extrai o valor nominal (grupo 1).
+_RE_LINHA_DIGITAVEL_CLASSIFICACAO = re.compile(
+    r'(?<!\d)\d{5}\.?\d{5}\s+\d{5}\.?\d{6}\s+\d{5}\.?\d{6}\s+\d\s+\d{14}(?!\d)'
+)
+_RE_LINHA_DIGITAVEL_COMPACTA = re.compile(r'(?<!\d)\d{47}(?!\d)')
+_RE_BLOCO_44_DIGITOS = re.compile(r'(?<!\d)(\d{44})(?!\d)')
+
+# Cada grupo conta uma vez. "Vencimento" sozinho não basta: a DANFE também
+# tem esse rótulo na duplicata. A combinação de dois ou mais grupos é boleto.
+_GRUPOS_TERMOS_BANCARIOS = (
+    ('Valor do Documento', ('VALOR DO DOCUMENTO',)),
+    ('Nosso Número', ('NOSSO NUMERO',)),
+    ('Cedente', ('CEDENTE',)),
+    ('Beneficiário', ('BENEFICIARIO',)),
+    ('Pagador', ('PAGADOR',)),
+    ('Sacado', ('SACADO',)),
+    ('Vencimento', ('VENCIMENTO',)),
+    ('banco', (
+        'ITAU',
+        'BRADESCO',
+        'SANTANDER',
+        'BANCO DO BRASIL',
+        'CAIXA ECONOMICA',
+        'SICREDI',
+        'SICOOB',
+        'UNICRED',
+        'BANRISUL',
+        'BANCO INTER',
+    )),
+)
+
+
+def _tem_linha_digitavel(texto):
+    bruto = texto or ''
+    if _RE_LINHA_DIGITAVEL_CLASSIFICACAO.search(bruto) or _RE_LINHA_DIGITAVEL_COMPACTA.search(bruto):
+        return True
+    return 'LINHA DIGITAVEL' in _texto_classificacao_upper(bruto)
+
+
+def _tem_codigo_barras_boleto(texto):
+    """44 dígitos colados que não são a chave de acesso da NF-e (modelo 55)."""
+    bruto = texto or ''
+    if 'CODIGO DE BARRAS' in _texto_classificacao_upper(bruto):
+        return True
+    chave = _extrair_chave_nfe(bruto) or ''
+    for match in _RE_BLOCO_44_DIGITOS.finditer(bruto):
+        seq = match.group(1)
+        if chave and seq == chave:
+            continue
+        # Posições 21-22 da chave NF-e são o modelo 55. Código de barras
+        # de boleto não usa esse recorte como modelo fiscal.
+        if seq[20:22] == '55':
+            continue
+        return True
+    return False
+
+
+def _termos_bancarios_presentes(texto_normalizado):
+    encontrados = []
+    for rotulo, variantes in _GRUPOS_TERMOS_BANCARIOS:
+        if any(variante in texto_normalizado for variante in variantes):
+            encontrados.append(rotulo)
+    return encontrados
+
+
+def _marcadores_danfe(texto, texto_normalizado):
+    """Marcadores estruturais de DANFE. Menção solta a 'NF:' não entra aqui."""
+    motivos = []
+    if 'DANFE' in texto_normalizado:
+        motivos.append('contém DANFE')
+    if 'DOCUMENTO AUXILIAR' in texto_normalizado and 'NOTA FISCAL' in texto_normalizado:
+        motivos.append('contém Documento Auxiliar da Nota Fiscal Eletrônica')
+    if 'PROTOCOLO DE AUTORIZACAO' in texto_normalizado:
+        motivos.append('contém Protocolo de Autorização de Uso')
+    if 'NATUREZA DA OPERACAO' in texto_normalizado:
+        motivos.append('contém Natureza da Operação')
+    if _extrair_chave_nfe(texto):
+        motivos.append('chave de acesso com 44 dígitos')
+    return motivos
+
+
+def _classificar_pdf_com_motivo(texto):
+    """Classifica o PDF e explica o motivo.
+
+    Boleto é avaliado antes da nota fiscal. Retorna
+    ``(tipo, motivo, evidencia_forte)``. ``evidencia_forte`` é False no
+    fallback conservador (texto longo sem marcador), que não deve
+    sobrescrever um tipo já declarado como nota fiscal.
+    """
+    bruto = texto or ''
+    normalizado = _texto_classificacao_upper(bruto)
+    if not normalizado.strip():
+        return 'NAO_IDENTIFICADO', 'PDF sem texto extraível', False
+
+    if _tem_linha_digitavel(bruto):
+        return 'BOLETO', 'linha digitável de boleto bancário', True
+    if _tem_codigo_barras_boleto(bruto):
+        return 'BOLETO', 'código de barras numérico longo de boleto', True
+
+    termos = _termos_bancarios_presentes(normalizado)
+    if len(termos) >= 2:
+        return (
+            'BOLETO',
+            'combinação de termos bancários: ' + ', '.join(termos),
+            True,
+        )
+
+    motivos_nf = _marcadores_danfe(bruto, normalizado)
+    if motivos_nf:
+        return 'NOTA_FISCAL', '; '.join(motivos_nf), True
+
+    if len(bruto.strip()) > 50:
+        return (
+            'BOLETO',
+            'sem linha digitável, código de barras ou marcador estrutural de DANFE; '
+            'menção solta a NF: não classifica como nota fiscal',
+            False,
+        )
+    return 'NAO_IDENTIFICADO', 'texto curto sem marcadores de boleto ou DANFE', False
+
+
 def _classificar_pdf(texto):
     """Classifica um PDF pelo texto da primeira página.
     Retorna 'NOTA_FISCAL', 'BOLETO' ou 'NAO_IDENTIFICADO'.
 
-    A lista de palavras-chave de boleto é propositalmente ampla para evitar
-    que documentos de bancos menos comuns (Santander, BB, Sicredi, Caixa, etc.)
-    sejam enviados para 'nao_identificados' e desapareçam silenciosamente.
+    Boleto vem antes da nota fiscal: instrução de cobrança com "NF: 7805"
+    ou "Nota Fiscal" não pode vencer linha digitável, código de barras ou
+    a combinação de termos bancários. Nota fiscal exige marcador estrutural
+    de DANFE (DANFE, documento auxiliar, chave de 44 dígitos, protocolo de
+    autorização ou natureza da operação).
     """
-    u = (texto or "").upper()
-
-    # ── Nota Fiscal ─────────────────────────────────────────────────────────
-    # Comercial MF, DANFE, documento auxiliar ou chave de 44 dígitos (modelo 55)
-    # entram aqui antes das palavras de boleto (a DANFE também traz "vencimento").
-    if (
-        "DANFE" in u
-        or "NOTA FISCAL" in u
-        or "NOTA FISCAL ELETRONICA" in u
-        or "COMERCIAL MF" in u
-        or "DOCUMENTO AUXILIAR" in u
-        or _extrair_chave_nfe(texto)
-    ):
-        return "NOTA_FISCAL"
-
-    # ── Boleto — palavras-chave diretas ────────────────────────────────────
-    palavras_boleto = (
-        "BOLETO",
-        "LINHA DIGITÁVEL",
-        "LINHA DIGITAVEL",
-        "CODIGO DE BARRAS",
-        "CÓDIGO DE BARRAS",
-        "VENCIMENTO",          # campo presente em quase todos os boletos
-        "NOSSO NUMERO",
-        "NOSSO NÚMERO",
-        # Bancos emissores mais comuns
-        "ITAU", "ITAÚ",
-        "BRADESCO",
-        "SANTANDER",
-        "BANCO DO BRASIL",
-        "CAIXA ECONOMICA",
-        "CAIXA ECONÔMICA",
-        "SICREDI",
-        "SICOOB",
-        "UNICRED",
-        "BANRISUL",
-        "INTER",
-        # Texto típico do rodapé de boletos bancários
-        "SACADO",
-        "CEDENTE",
-        "BENEFICIÁRIO",
-        "BENEFICIARIO",
-    )
-    for palavra in palavras_boleto:
-        if palavra in u:
-            return "BOLETO"
-
-    # ── Fallback conservador: se extraiu texto mas não identificou, assume BOLETO ──
-    # É preferível processar um documento no pipeline de boletos e não vincular
-    # automaticamente do que descartá-lo em 'nao_identificados' silenciosamente.
-    if texto and len(texto.strip()) > 50:
+    tipo, motivo, forte = _classificar_pdf_com_motivo(texto)
+    if tipo == 'BOLETO' and not forte and (texto or '').strip():
         app.logger.warning(
-            "[_classificar_pdf] Texto extraído (%d chars) mas sem palavras-chave reconhecidas. "
-            "Tratando como BOLETO (fallback conservador) para evitar perda silenciosa.",
-            len(texto.strip()),
+            "[_classificar_pdf] Texto extraído (%d chars) sem evidência forte de boleto "
+            "nem marcador de DANFE. Tratando como BOLETO (fallback conservador) para "
+            "evitar perda silenciosa. Motivo: %s",
+            len((texto or '').strip()),
+            motivo,
         )
-        return "BOLETO"
+    return tipo
 
-    return "NAO_IDENTIFICADO"
+
+def _normalizar_tipo_declarado(tipo):
+    t = (tipo or '').strip().upper().replace('-', '_').replace(' ', '_')
+    if t in ('BOLETO', 'BOLETOS'):
+        return 'BOLETO'
+    if t in ('NOTA_FISCAL', 'NOTA', 'NFE', 'NF'):
+        return 'NOTA_FISCAL'
+    return ''
+
+
+def _caminho_pdf_local(caminho):
+    """Caminho absoluto de um PDF local. URL remota devolve None."""
+    bruto = (caminho or '').strip()
+    if not bruto or bruto.lower().startswith(('http://', 'https://')):
+        return None
+    candidatos = [bruto]
+    if not os.path.isabs(bruto):
+        candidatos.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), bruto))
+    for candidato in candidatos:
+        if os.path.isfile(candidato) and candidato.lower().endswith('.pdf'):
+            return candidato
+    return None
+
+
+def _resolver_tipo_vinculo(
+    texto=None,
+    caminho=None,
+    tipo_declarado=None,
+    nome_arquivo=None,
+    origem='vinculo',
+    logar=True,
+):
+    """Define BOLETO ou NOTA_FISCAL antes de gravar o caminho na venda.
+
+    Evidência forte do PDF vence o tipo declarado (pasta, bot ou botão).
+    Sem evidência forte, mantém o tipo declarado para não rebaixar uma
+    DANFE de layout não reconhecido.
+    """
+    tipo_decl = _normalizar_tipo_declarado(tipo_declarado)
+    if texto is None:
+        local = _caminho_pdf_local(caminho)
+        texto = _extrair_texto_primeira_pagina(local) if local else ''
+    if (texto or '').strip():
+        tipo, motivo, forte = _classificar_pdf_com_motivo(texto)
+    else:
+        tipo, motivo, forte = 'NAO_IDENTIFICADO', 'sem texto extraível do PDF', False
+
+    if forte and tipo in ('BOLETO', 'NOTA_FISCAL'):
+        tipo_final = tipo
+        if tipo_decl and tipo_decl != tipo:
+            motivo = (
+                f'{motivo}. Tipo declarado ({tipo_decl}) ignorado para gravar '
+                f'o arquivo na coluna correta.'
+            )
+    elif tipo_decl in ('BOLETO', 'NOTA_FISCAL'):
+        tipo_final = tipo_decl
+        motivo = f'{motivo}. Mantido o tipo declarado {tipo_decl}.'
+    elif tipo in ('BOLETO', 'NOTA_FISCAL'):
+        tipo_final = tipo
+    else:
+        tipo_final = 'NAO_IDENTIFICADO'
+
+    if logar:
+        app.logger.info(
+            "[classificacao-pdf] Arquivo '%s' classificado como %s antes do vínculo (%s). Motivo: %s",
+            nome_arquivo or caminho or 'sem-nome',
+            tipo_final,
+            origem,
+            motivo,
+        )
+    return tipo_final, motivo
+
+
+def _vencimento_lido_do_pdf(caminho):
+    """Lê ``data_vencimento`` de um boleto local. URL ou falha devolve None."""
+    local = _caminho_pdf_local(caminho)
+    if not local:
+        return None
+    try:
+        dados = _processar_pdf(local, 'BOLETO')
+    except Exception:
+        app.logger.warning(
+            "[classificacao-pdf] Falha ao ler vencimento de '%s'.",
+            caminho,
+            exc_info=True,
+        )
+        return None
+    return (dados or {}).get('data_vencimento')
+
+
+def _gravar_caminhos_documento(
+    vendas,
+    tipo,
+    path,
+    data_vencimento=None,
+    somente_se_vazio=False,
+    ler_vencimento=False,
+):
+    """Grava o PDF só na coluna do tipo confirmado.
+
+    BOLETO atualiza ``caminho_boleto`` e, quando há data, ``data_vencimento``
+    e ``prazo_dias``. NOTA_FISCAL atualiza só ``caminho_nf``.
+    ``ler_vencimento`` lê a data no PDF se o chamador ainda não a tiver.
+    """
+    tipo_norm = _normalizar_tipo_declarado(tipo)
+    path = (path or '').strip()
+    if not path or tipo_norm not in ('BOLETO', 'NOTA_FISCAL'):
+        return 0
+    vendas = [vv for vv in (vendas or []) if vv is not None]
+    if tipo_norm == 'BOLETO' and data_vencimento is None and ler_vencimento:
+        data_vencimento = _vencimento_lido_do_pdf(path)
+    gravados = 0
+    for vv in vendas:
+        if tipo_norm == 'BOLETO':
+            if somente_se_vazio and (vv.caminho_boleto or '').strip():
+                continue
+            vv.caminho_boleto = path
+            if data_vencimento is not None:
+                vv.aplicar_vencimento_e_prazo(data_vencimento)
+        else:
+            if somente_se_vazio and (vv.caminho_nf or '').strip():
+                continue
+            vv.caminho_nf = path
+        gravados += 1
+    if gravados:
+        coluna = 'caminho_boleto' if tipo_norm == 'BOLETO' else 'caminho_nf'
+        app.logger.info(
+            "[vinculo-tipo] Arquivo gravado em %s para %d venda(s).",
+            coluna,
+            gravados,
+        )
+    return gravados
 
 
 def organizar_arquivos():
@@ -1996,9 +2213,14 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
         
         # Lista todos os PDFs na pasta
         arquivos_pdf = [f for f in os.listdir(pasta) if f.lower().endswith('.pdf')]
-        app.logger.debug(f"DEBUG: Processando {len(arquivos_pdf)} arquivo(s) do tipo {tipo}")
+        tipo_da_pasta = tipo
+        app.logger.debug(f"DEBUG: Processando {len(arquivos_pdf)} arquivo(s) do tipo {tipo_da_pasta}")
         
         for arquivo in arquivos_pdf:
+            # Cada arquivo volta ao tipo da pasta. A reclassificação abaixo
+            # não pode vazar para o PDF seguinte.
+            tipo = tipo_da_pasta
+            motivo_classificacao = 'tipo da pasta de entrada'
             caminho_completo = os.path.join(pasta, arquivo)
             caminho_relativo = os.path.join('documentos_entrada', 'boletos' if tipo == 'BOLETO' else 'notas_fiscais', arquivo)
 
@@ -2047,7 +2269,39 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
             if doc_existente and doc_existente.venda_id is not None:
                 app.logger.debug(f"DEBUG: Arquivo {arquivo} já processado e vinculado (Venda ID {doc_existente.venda_id}), pulando")
                 continue
-            elif doc_existente and doc_existente.venda_id is None:
+
+            try:
+                texto_triagem = _extrair_texto_primeira_pagina(caminho_completo)
+                tipo_lido, motivo_classificacao = _resolver_tipo_vinculo(
+                    texto=texto_triagem,
+                    tipo_declarado=tipo_da_pasta,
+                    nome_arquivo=arquivo,
+                    origem='processar_documentos_pendentes',
+                    logar=False,
+                )
+                if tipo_lido in ('BOLETO', 'NOTA_FISCAL'):
+                    tipo = tipo_lido
+            except Exception:
+                app.logger.warning(
+                    "[classificacao-pdf] Falha ao classificar '%s'; mantendo a pasta %s.",
+                    arquivo,
+                    tipo_da_pasta,
+                    exc_info=True,
+                )
+                tipo = tipo_da_pasta
+                motivo_classificacao = 'falha na leitura; mantido o tipo da pasta'
+            if tipo != tipo_da_pasta:
+                app.logger.info(
+                    "[classificacao-pdf] '%s' estava na pasta %s e foi classificado como %s. Motivo: %s",
+                    arquivo,
+                    tipo_da_pasta,
+                    tipo,
+                    motivo_classificacao,
+                )
+            if doc_existente is not None and (doc_existente.tipo or '').upper() != tipo:
+                doc_existente.tipo = tipo
+
+            if doc_existente and doc_existente.venda_id is None:
                 app.logger.debug(f"DEBUG: Documento ID {doc_existente.id} existe mas não está vinculado. Re-processando para tentar vincular.")
                 documento = doc_existente
                 if not documento.url_arquivo and (os.environ.get('CLOUDINARY_URL') or app.config.get('CLOUDINARY_URL')):
@@ -2443,40 +2697,54 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                     
                     vendas_pedido = _vendas_do_pedido(venda_match)
                     _log_detalhado(f"DEBUG: Encontradas {len(vendas_pedido)} venda(s) no pedido")
+
+                    if (documento.tipo or '').upper() != tipo and tipo in ('BOLETO', 'NOTA_FISCAL'):
+                        documento.tipo = tipo
+                    app.logger.info(
+                        "[classificacao-pdf] Arquivo '%s' classificado como %s antes do vínculo na venda. Motivo: %s",
+                        arquivo,
+                        tipo,
+                        motivo_classificacao,
+                    )
+                    _log_detalhado(
+                        f"[classificacao-pdf] '{arquivo}' → {tipo} antes do vínculo. Motivo: {motivo_classificacao}"
+                    )
                     
-                    # Prioridade: preenchemos apenas o campo do tipo atual (caminho_boleto ou caminho_nf).
-                    # NF sozinha ou boleto sozinho já vincula; se boleto chegar depois, ADICIONA sem alterar caminho_nf.
-                    # Coluna física do PDF na Venda: ``caminho_boleto`` / ``caminho_nf``.
-                    field_set = 'caminho_boleto' if tipo == 'BOLETO' else 'caminho_nf'
-                    dv = dados_extraidos.get('data_vencimento')
+                    # Só a coluna do tipo confirmado. Boleto nunca grava caminho_nf.
+                    dv = dados_extraidos.get('data_vencimento') if tipo == 'BOLETO' else None
                     # Preferir caminho relativo; fallback para URL Cloudinary se o path local estiver vazio.
                     path_rel = (caminho_relativo or '').strip() or (getattr(documento, 'url_arquivo', None) or '').strip() or (getattr(documento, 'caminho_arquivo', None) or '').strip()
                     for vv in vendas_pedido:
-                        caminho_antigo = None
                         if tipo == 'BOLETO':
                             caminho_antigo = (vv.caminho_boleto or '').strip()
-                            vv.caminho_boleto = path_rel
-                            if dv is not None:
-                                vv.aplicar_vencimento_e_prazo(dv)
+                            _gravar_caminhos_documento(
+                                [vv], 'BOLETO', path_rel,
+                                data_vencimento=dv, ler_vencimento=dv is None,
+                            )
                             _log_detalhado(f"DEBUG: Vinculando boleto à venda {vv.id} (caminho_boleto={path_rel})")
                             if caminho_antigo and caminho_antigo != path_rel:
                                 _log_detalhado(f"DEBUG: Sobrescrevendo boleto antigo: {caminho_antigo} → {path_rel}")
-                        else:
+                        elif tipo == 'NOTA_FISCAL':
                             caminho_antigo = (vv.caminho_nf or '').strip()
-                            vv.caminho_nf = path_rel
+                            _gravar_caminhos_documento([vv], 'NOTA_FISCAL', path_rel)
                             _log_detalhado(f"DEBUG: Vinculando NF à venda {vv.id}")
                             if caminho_antigo and caminho_antigo != path_rel:
                                 _log_detalhado(f"DEBUG: Sobrescrevendo NF antiga: {caminho_antigo} → {path_rel}")
+                        else:
+                            _log_detalhado(
+                                f"DEBUG: tipo '{tipo}' sem coluna de vínculo; '{arquivo}' não foi gravado na venda {vv.id}"
+                            )
 
                     # TRANSFERÊNCIA: aplicar o mesmo documento às filiais extras (2ª e 3ª venda da mesma NF).
                     for _venda_extra in _vendas_extras:
-                        for _vv_extra in _vendas_do_pedido(_venda_extra):
-                            if tipo == 'BOLETO':
-                                _vv_extra.caminho_boleto = path_rel
-                                if dv is not None:
-                                    _vv_extra.aplicar_vencimento_e_prazo(dv)
-                            else:
-                                _vv_extra.caminho_nf = path_rel
+                        if tipo in ('BOLETO', 'NOTA_FISCAL'):
+                            _gravar_caminhos_documento(
+                                _vendas_do_pedido(_venda_extra),
+                                tipo,
+                                path_rel,
+                                data_vencimento=dv if tipo == 'BOLETO' else None,
+                                ler_vencimento=tipo == 'BOLETO' and dv is None,
+                            )
                         _log_detalhado(
                             f"DEBUG: 🔀 TRANSFERÊNCIA — documento aplicado à filial extra "
                             f"ID={_venda_extra.id} ({(_venda_extra.cliente.nome_cliente if _venda_extra.cliente else '?')}) "
@@ -2648,14 +2916,28 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                     (doc_pendente.caminho_arquivo or '').strip()
                     or (doc_pendente.url_arquivo or '').strip()
                 )
-                if path_rel:
-                    for vv in _vendas_do_pedido(venda_p2):
-                        if (doc_pendente.tipo or '').upper() == 'BOLETO':
-                            vv.caminho_boleto = path_rel
-                            if doc_pendente.data_vencimento:
-                                vv.aplicar_vencimento_e_prazo(doc_pendente.data_vencimento)
-                        else:
-                            vv.caminho_nf = path_rel
+                tipo_p2, motivo_p2 = _resolver_tipo_vinculo(
+                    caminho=path_rel,
+                    tipo_declarado=doc_pendente.tipo,
+                    nome_arquivo=os.path.basename(doc_pendente.caminho_arquivo or path_rel or ''),
+                    origem='vinculo_p2',
+                )
+                if tipo_p2 in ('BOLETO', 'NOTA_FISCAL') and (doc_pendente.tipo or '').upper() != tipo_p2:
+                    doc_pendente.tipo = tipo_p2
+                if path_rel and tipo_p2 in ('BOLETO', 'NOTA_FISCAL'):
+                    _gravar_caminhos_documento(
+                        _vendas_do_pedido(venda_p2),
+                        tipo_p2,
+                        path_rel,
+                        data_vencimento=doc_pendente.data_vencimento if tipo_p2 == 'BOLETO' else None,
+                        ler_vencimento=tipo_p2 == 'BOLETO',
+                    )
+                elif path_rel:
+                    app.logger.info(
+                        "[classificacao-pdf] Doc %s sem tipo conclusivo antes do vínculo P2. Motivo: %s",
+                        doc_pendente.id,
+                        motivo_p2,
+                    )
                 _sincronizar_documentos_pendentes_apos_vinculo(
                     venda_p2,
                     doc_pendente.tipo,
@@ -3272,18 +3554,26 @@ def _listar_documentos_recem_chegados():
                             (doc.url_arquivo or '').strip()
                             or (doc.caminho_arquivo or '').strip()
                         )
-                        is_boleto = (doc.tipo or '').upper() == 'BOLETO'
+                        tipo_auto, _motivo_auto = _resolver_tipo_vinculo(
+                            caminho=path_rel,
+                            tipo_declarado=doc.tipo,
+                            nome_arquivo=os.path.basename(doc.caminho_arquivo or path_rel or ''),
+                            origem='auto_link_dashboard',
+                        )
+                        if tipo_auto not in ('BOLETO', 'NOTA_FISCAL'):
+                            tipo_auto = 'BOLETO' if (doc.tipo or '').upper() == 'BOLETO' else 'NOTA_FISCAL'
+                        if (doc.tipo or '').upper() != tipo_auto:
+                            doc.tipo = tipo_auto
                         if path_rel:
-                            for vv in _vendas_do_pedido(venda_alvo):
-                                if is_boleto:
-                                    # NÃO sobrescreve boleto já vinculado (protege ícone ativo).
-                                    if not (vv.caminho_boleto or '').strip():
-                                        vv.caminho_boleto = path_rel
-                                        if doc.data_vencimento:
-                                            vv.aplicar_vencimento_e_prazo(doc.data_vencimento)
-                                else:
-                                    if not (vv.caminho_nf or '').strip():
-                                        vv.caminho_nf = path_rel
+                            # Não sobrescreve arquivo já vinculado (protege ícone ativo).
+                            _gravar_caminhos_documento(
+                                _vendas_do_pedido(venda_alvo),
+                                tipo_auto,
+                                path_rel,
+                                data_vencimento=doc.data_vencimento if tipo_auto == 'BOLETO' else None,
+                                somente_se_vazio=True,
+                                ler_vencimento=tipo_auto == 'BOLETO',
+                            )
                         _sincronizar_documentos_pendentes_apos_vinculo(
                             venda_alvo,
                             doc.tipo,
@@ -3400,16 +3690,24 @@ def _auto_vincular_documentos_pendentes_por_nf(user_id=None):
 
             # Mantém compatibilidade com fluxos legados que usam caminho_boleto/caminho_nf.
             path = (doc.caminho_arquivo or '').strip() or (doc.url_arquivo or '').strip()
+            tipo_auto, _motivo_auto = _resolver_tipo_vinculo(
+                caminho=path,
+                tipo_declarado=doc.tipo,
+                nome_arquivo=os.path.basename(doc.caminho_arquivo or path or ''),
+                origem='auto_vinculo_nf',
+            )
+            if tipo_auto not in ('BOLETO', 'NOTA_FISCAL'):
+                tipo_auto = 'BOLETO' if (doc.tipo or '').upper() == 'BOLETO' else 'NOTA_FISCAL'
+            if (doc.tipo or '').upper() != tipo_auto:
+                doc.tipo = tipo_auto
             if path:
-                vendas_pedido = _vendas_do_pedido(venda_match)
-                is_boleto = (doc.tipo or '').upper() == 'BOLETO'
-                for vv in vendas_pedido:
-                    if is_boleto:
-                        vv.caminho_boleto = path
-                        if doc.data_vencimento:
-                            vv.aplicar_vencimento_e_prazo(doc.data_vencimento)
-                    else:
-                        vv.caminho_nf = path
+                _gravar_caminhos_documento(
+                    _vendas_do_pedido(venda_match),
+                    tipo_auto,
+                    path,
+                    data_vencimento=doc.data_vencimento if tipo_auto == 'BOLETO' else None,
+                    ler_vencimento=tipo_auto == 'BOLETO',
+                )
 
             _sincronizar_documentos_pendentes_apos_vinculo(
                 venda_match,

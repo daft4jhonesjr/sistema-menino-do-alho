@@ -234,6 +234,34 @@ def _log_estado_final_documento_bot(app_obj, documento_id):
         )
 
 
+def _classificar_upload(caminho, tipo_declarado, nome, origem):
+    """Relê o PDF e devolve BOLETO ou NOTA_FISCAL antes de gravar o documento.
+
+    Evidência forte do conteúdo vence o tipo enviado pelo bot ou pelo nome
+    do arquivo. Sem texto, mantém o tipo declarado.
+    """
+    declarado = tipo_declarado if tipo_declarado in ('BOLETO', 'NOTA_FISCAL') else 'NOTA_FISCAL'
+    try:
+        from app import _resolver_tipo_vinculo
+        tipo, _motivo = _resolver_tipo_vinculo(
+            caminho=caminho,
+            tipo_declarado=declarado,
+            nome_arquivo=nome,
+            origem=origem,
+        )
+        if tipo in ('BOLETO', 'NOTA_FISCAL'):
+            return tipo
+    except Exception:
+        current_app.logger.warning(
+            "[classificacao-pdf] Falha ao classificar '%s' em %s; mantido %s.",
+            nome,
+            origem,
+            declarado,
+            exc_info=True,
+        )
+    return declarado
+
+
 def _nome_arquivo_disponivel(pasta, subpasta, nome_arquivo):
     """Evita sobrescrever um PDF anterior com o mesmo nome (comum em envios
     do WhatsApp). Sem isso, o documento novo reaproveita o registro antigo
@@ -811,6 +839,10 @@ def upload_documento():
                         'registo para %s — criando manualmente como fallback.', nome,
                     )
                     tipo_doc = 'BOLETO' if subpasta_nome == 'boletos' else 'NOTA_FISCAL'
+                    if nome.lower().endswith('.pdf'):
+                        tipo_doc = _classificar_upload(
+                            caminho, tipo_doc, nome, 'upload_documento_fallback',
+                        )
                     doc = Documento(
                         caminho_arquivo=caminho_rel,
                         tipo=tipo_doc,
@@ -923,6 +955,10 @@ def api_receber_automatico():
             arquivo.stream.seek(0)
             arquivo.save(caminho_local)
             caminho_relativo = os.path.relpath(caminho_local, current_app.root_path)
+            if extensao == '.pdf':
+                tipo_documento = _classificar_upload(
+                    caminho_local, tipo_documento, filename, 'api_receber_automatico',
+                )
 
             # ── 2. Processa valor do formulário ───────────────────────────
             valor_raw = (
@@ -1235,9 +1271,32 @@ def api_bot_upload():
         try:
             arquivo.stream.seek(0)
             arquivo.save(caminho_completo)
+            tipo_doc = 'BOLETO' if subpasta == 'boletos' else 'NOTA_FISCAL'
+            if extensao == '.pdf':
+                tipo_doc = _classificar_upload(
+                    caminho_completo, tipo_doc, nome_arquivo, 'api_bot_upload',
+                )
+                subpasta_lida = 'boletos' if tipo_doc == 'BOLETO' else 'notas_fiscais'
+                if subpasta_lida != subpasta:
+                    import shutil
+                    novo_dir = os.path.join(base_dir, subpasta_lida)
+                    os.makedirs(novo_dir, exist_ok=True)
+                    nome_destino = _nome_arquivo_disponivel(novo_dir, subpasta_lida, nome_arquivo)
+                    novo_caminho = os.path.join(novo_dir, nome_destino)
+                    shutil.move(caminho_completo, novo_caminho)
+                    current_app.logger.info(
+                        "[classificacao-pdf] '%s' movido de %s para %s antes do vínculo.",
+                        nome_arquivo,
+                        subpasta,
+                        subpasta_lida,
+                    )
+                    caminho_completo = novo_caminho
+                    nome_arquivo = nome_destino
+                    subpasta = subpasta_lida
+                    caminho_rel = f'documentos_entrada/{subpasta}/{nome_arquivo}'
             documento = Documento(
                 caminho_arquivo=caminho_rel,
-                tipo='BOLETO' if subpasta == 'boletos' else 'NOTA_FISCAL',
+                tipo=tipo_doc,
                 numero_nf=numero_nf,
                 nf_extraida=numero_nf,
                 razao_social=razao_social,
@@ -1749,7 +1808,23 @@ def vincular_documento_venda(id):
         flash('Documento sem arquivo para vincular.', 'error')
         return redirect(url_for('dashboard.dashboard'))
 
-    is_boleto = (documento.tipo or '').upper() == 'BOLETO'
+    from app import _gravar_caminhos_documento, _resolver_tipo_vinculo
+    tipo_resolvido, motivo_tipo = _resolver_tipo_vinculo(
+        caminho=path,
+        tipo_declarado=documento.tipo,
+        nome_arquivo=os.path.basename(path),
+        origem='vincular_documento_venda',
+    )
+    if tipo_resolvido not in ('BOLETO', 'NOTA_FISCAL'):
+        tipo_resolvido = 'BOLETO' if (documento.tipo or '').upper() == 'BOLETO' else 'NOTA_FISCAL'
+        current_app.logger.info(
+            "[classificacao-pdf] Documento %s sem classificação conclusiva antes do vínculo. "
+            "Mantido %s. Motivo: %s",
+            documento.id,
+            tipo_resolvido,
+            motivo_tipo,
+        )
+    is_boleto = tipo_resolvido == 'BOLETO'
     # Bloqueia apenas se ESTE tipo de documento já estiver vinculado.
     # NF e boleto podem coexistir no mesmo pedido.
     if is_boleto and (venda.caminho_boleto or '').strip():
@@ -1766,6 +1841,8 @@ def vincular_documento_venda(id):
         return redirect(url_for('dashboard.dashboard'))
 
     try:
+        if (documento.tipo or '').upper() != tipo_resolvido:
+            documento.tipo = tipo_resolvido
         documento.venda_id = venda_id
         vendas_pedido = _vendas_do_pedido(venda)
 
@@ -1780,13 +1857,13 @@ def vincular_documento_venda(id):
                     data_venc_boleto = dados_pdf['data_vencimento']
                     documento.data_vencimento = data_venc_boleto
 
-        for vv in vendas_pedido:
-            if is_boleto:
-                vv.caminho_boleto = path
-                if data_venc_boleto:
-                    vv.aplicar_vencimento_e_prazo(data_venc_boleto)
-            else:
-                vv.caminho_nf = path
+        _gravar_caminhos_documento(
+            vendas_pedido,
+            tipo_resolvido,
+            path,
+            data_vencimento=data_venc_boleto if is_boleto else None,
+            ler_vencimento=is_boleto and data_venc_boleto is None,
+        )
 
         # Cascata por NF + empresa faturadora: replica o arquivo nas outras
         # vendas do tenant com o mesmo número e a mesma faturadora
@@ -1817,14 +1894,16 @@ def vincular_documento_venda(id):
                 if normalizar_empresa_faturadora(outra.empresa_faturadora) != fat_origem:
                     ignoradas_faturadora += 1
                     continue
-                if is_boleto:
-                    if not (outra.caminho_boleto or '').strip():
-                        outra.caminho_boleto = path
-                        if data_venc_boleto and not outra.data_vencimento:
-                            outra.aplicar_vencimento_e_prazo(data_venc_boleto)
-                else:
-                    if not (outra.caminho_nf or '').strip():
-                        outra.caminho_nf = path
+                _gravar_caminhos_documento(
+                    [outra],
+                    tipo_resolvido,
+                    path,
+                    data_vencimento=(
+                        data_venc_boleto if is_boleto and not outra.data_vencimento else None
+                    ),
+                    somente_se_vazio=True,
+                    ler_vencimento=is_boleto and not outra.data_vencimento and data_venc_boleto is None,
+                )
 
         if ignoradas_faturadora:
             current_app.logger.info(
