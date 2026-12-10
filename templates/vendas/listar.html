@@ -2867,7 +2867,103 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 })();
+</script>
 
+<script>
+(function (global) {
+    'use strict';
+
+    var audioCtxVenda = null;
+
+    function obterAudioContextVenda() {
+        if (audioCtxVenda) return audioCtxVenda;
+        var AudioCtx = global.AudioContext || global.webkitAudioContext;
+        if (!AudioCtx) return null;
+        audioCtxVenda = new AudioCtx();
+        return audioCtxVenda;
+    }
+
+    /**
+     * Destrava o AudioContext no gesto do clique (obrigatório no Safari/iOS).
+     * Precisa ser chamado de forma síncrona, antes do fetch da venda.
+     */
+    function destravarAudioVenda() {
+        try {
+            var ctx = obterAudioContextVenda();
+            if (!ctx) return;
+            if (typeof ctx.resume === 'function') {
+                var retomada = ctx.resume();
+                if (retomada && typeof retomada.catch === 'function') {
+                    retomada.catch(function () {});
+                }
+            }
+            // iOS só mantém o contexto liberado depois do fetch se um nó
+            // for iniciado ainda dentro do gesto do clique. Ganho zero: silêncio.
+            var silencio = ctx.createGain();
+            silencio.gain.setValueAtTime(0, ctx.currentTime);
+            var osc = ctx.createOscillator();
+            osc.connect(silencio);
+            silencio.connect(ctx.destination);
+            osc.start(ctx.currentTime);
+            osc.stop(ctx.currentTime + 0.001);
+        } catch (e) {}
+    }
+
+    function agendarNotaVenda(ctx, frequencia, inicio) {
+        var duracao = 0.4;
+        var pico = 0.12;
+        var oscSine = ctx.createOscillator();
+        var oscTri = ctx.createOscillator();
+        var mixSine = ctx.createGain();
+        var mixTri = ctx.createGain();
+        var envelope = ctx.createGain();
+
+        oscSine.type = 'sine';
+        oscSine.frequency.setValueAtTime(frequencia, inicio);
+        oscTri.type = 'triangle';
+        oscTri.frequency.setValueAtTime(frequencia * 2, inicio);
+
+        mixSine.gain.setValueAtTime(0.78, inicio);
+        mixTri.gain.setValueAtTime(0.22, inicio);
+
+        envelope.gain.setValueAtTime(0.0001, inicio);
+        envelope.gain.exponentialRampToValueAtTime(pico, inicio + 0.01);
+        envelope.gain.exponentialRampToValueAtTime(0.0001, inicio + duracao);
+
+        oscSine.connect(mixSine);
+        oscTri.connect(mixTri);
+        mixSine.connect(envelope);
+        mixTri.connect(envelope);
+        envelope.connect(ctx.destination);
+
+        oscSine.start(inicio);
+        oscTri.start(inicio);
+        oscSine.stop(inicio + duracao + 0.02);
+        oscTri.stop(inicio + duracao + 0.02);
+    }
+
+    function tocarSomVendaConfirmada() {
+        try {
+            var ctx = obterAudioContextVenda();
+            if (!ctx) return;
+            if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+                var retomada = ctx.resume();
+                if (retomada && typeof retomada.catch === 'function') {
+                    retomada.catch(function () {});
+                }
+            }
+            var agora = ctx.currentTime;
+            agendarNotaVenda(ctx, 1318, agora);
+            agendarNotaVenda(ctx, 1975, agora + 0.09);
+        } catch (e) {}
+    }
+
+    global.destravarAudioVenda = destravarAudioVenda;
+    global.tocarSomVendaConfirmada = tocarSomVendaConfirmada;
+})(window);
+</script>
+
+<script>
 (function() {
     // Função helper para formatar moeda brasileira
     function formatoMoeda(valor) {
@@ -3930,6 +4026,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
                 hideErro();
                 btnFinalizar.disabled = true;
+                if (typeof window.destravarAudioVenda === 'function') {
+                    window.destravarAudioVenda();
+                }
                 var payload = { itens: itensParaBackend() };
                 fetch(processarUrl, {
                     method: 'POST',
@@ -3949,6 +4048,15 @@ document.addEventListener('DOMContentLoaded', function() {
                             carrinho = [];
                             renderCart();
                             var msgSucesso = mensagemErroApi(x.json, 'Vendas registradas com sucesso.');
+                            var somIniciadoEm = Date.now();
+                            if (typeof window.tocarSomVendaConfirmada === 'function') {
+                                window.tocarSomVendaConfirmada();
+                            }
+                            var recarregarAposSom = function () {
+                                var restante = 450 - (Date.now() - somIniciadoEm);
+                                if (restante < 0) restante = 0;
+                                setTimeout(function () { window.location.reload(); }, restante);
+                            };
                             if (typeof Swal !== 'undefined') {
                                 Swal.fire({
                                     title: 'Sucesso!',
@@ -3956,12 +4064,10 @@ document.addEventListener('DOMContentLoaded', function() {
                                     icon: 'success',
                                     confirmButtonColor: '#059669',
                                     confirmButtonText: 'OK'
-                                }).then(function() {
-                                    window.location.reload();
-                                });
+                                }).then(recarregarAposSom);
                             } else {
                                 alert(msgSucesso);
-                                window.location.reload();
+                                recarregarAposSom();
                             }
                             return;
                         }
