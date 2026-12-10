@@ -190,6 +190,38 @@
     .linha-vencida-abatimento:hover { background-color: #fee2e2 !important; }
     .dark .linha-vencida-abatimento { background-color: rgba(127, 29, 29, 0.3) !important; }
     .dark .linha-vencida-abatimento:hover { background-color: rgba(153, 27, 27, 0.4) !important; }
+    /* Pedido recém-editado: borda laranja persistente até o próximo reload.
+       Em <tr>, border some com border-collapse; outline + box-shadow nas
+       células contornam a linha inteira sem deslocar as colunas. */
+    tr.pedido-resumo.pedido-recem-editado {
+        outline: 2px solid #f97316;
+        outline-offset: -2px;
+        box-shadow: inset 0 0 0 2px #f97316;
+        background-color: rgba(249, 115, 22, 0.12) !important;
+    }
+    tr.pedido-resumo.pedido-recem-editado > td {
+        background-color: rgba(249, 115, 22, 0.12) !important;
+        box-shadow: inset 0 2px 0 #f97316, inset 0 -2px 0 #f97316;
+    }
+    tr.pedido-resumo.pedido-recem-editado > td:first-child {
+        box-shadow: inset 2px 0 0 #f97316, inset 0 2px 0 #f97316, inset 0 -2px 0 #f97316;
+    }
+    tr.pedido-resumo.pedido-recem-editado > td:last-child {
+        box-shadow: inset -2px 0 0 #f97316, inset 0 2px 0 #f97316, inset 0 -2px 0 #f97316;
+    }
+    tr.pedido-resumo.pedido-recem-editado:hover > td {
+        background-color: rgba(249, 115, 22, 0.18) !important;
+    }
+    #view-grade > .pedido-recem-editado {
+        border-width: 2px !important;
+        border-style: solid !important;
+        border-color: #f97316 !important;
+        box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.4) !important;
+        background-color: rgba(249, 115, 22, 0.1) !important;
+    }
+    #view-grade > .pedido-recem-editado:hover {
+        background-color: rgba(249, 115, 22, 0.16) !important;
+    }
     /* Feedback visual PDV: campo preenchido com sucesso */
     .campo-preenchido { border-color: #28a745 !important; background-color: #e8f5e9 !important; transition: all 0.3s ease; }
     #cliente-select-wrap .ts-wrapper.campo-preenchido .ts-control { border-color: #28a745 !important; background-color: #e8f5e9 !important; }
@@ -2179,10 +2211,10 @@ function loadingBotaoEditarVenda(formElement) {
             form.action = actionBase.replace(/\/0$/, '/') + id;
 
             // Guarda o pedido-id no form para que a lógica de restauração
-            // pós-save saiba até qual linha fazer scroll.
-            var _trDetalhes = btn.closest('tr.pedido-detalhes');
+            // pós-save saiba até qual linha (ou card) fazer scroll.
+            var _pedidoAlvo = btn.closest('tr.pedido-detalhes') || btn.closest('[data-pedido-id]');
             form.setAttribute('data-current-pedido-id',
-                _trDetalhes ? (_trDetalhes.getAttribute('data-pedido-id') || '') : '');
+                _pedidoAlvo ? (_pedidoAlvo.getAttribute('data-pedido-id') || '') : '');
 
             var elCliente = document.getElementById('edit_cliente_id');
             var elProduto = document.getElementById('edit_produto_id');
@@ -2326,6 +2358,7 @@ function loadingBotaoEditarVenda(formElement) {
             inputNext.value = window.location.pathname + window.location.search;
 
             if (pedidoId) {
+                sessionStorage.setItem('pedido_editado_id', pedidoId);
                 sessionStorage.setItem('_vendas_estado_edicao', JSON.stringify({
                     pedidoId: pedidoId,
                     allLoaded: !!window._vendasTodosCarregados,
@@ -4590,6 +4623,12 @@ document.addEventListener('DOMContentLoaded', function() {
             
             initAccordion();
 
+            // Se o pedido editado entrou neste lote, destaca na hora
+            // (a carga de "todos" segue até o fim).
+            if (typeof window._restaurarEstadoEdicao === 'function') {
+                window._restaurarEstadoEdicao({ apenasSeEncontrado: true });
+            }
+
             if (pedidosCarregados < 40) {
                 pararScroll();
             }
@@ -4642,39 +4681,79 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
+    var cargaTotalEmCurso = false;
+
+    // Mesma ação do botão "Carregar todos os dados". Usada pelo clique e
+    // pela restauração pós-edição quando o pedido não está nos 40 iniciais.
+    // Se uma página já estiver em voo (scroll infinito), espera ela terminar
+    // antes de encadear — senão carregarMaisVendas() resolve vazio e o
+    // loop de "sem progresso" aborta à toa.
+    function dispararCargaTotal(tentativasEspera) {
+        tentativasEspera = tentativasEspera || 0;
+        if (cargaTotalEmCurso) return Promise.resolve();
+
+        if (fimDaLista) {
+            if (typeof window._restaurarEstadoEdicao === 'function') {
+                window._restaurarEstadoEdicao();
+            }
+            return Promise.resolve();
+        }
+
+        if (carregando) {
+            if (tentativasEspera > 100) {
+                if (typeof window._restaurarEstadoEdicao === 'function') {
+                    window._restaurarEstadoEdicao({ forcarLimpeza: true });
+                }
+                return Promise.resolve();
+            }
+            return new Promise(function(resolve) {
+                setTimeout(function() { resolve(dispararCargaTotal(tentativasEspera + 1)); }, 120);
+            });
+        }
+
+        cargaTotalEmCurso = true;
+
+        var btn = document.getElementById('btn-carregar-tudo');
+        var label = document.getElementById('btn-carregar-tudo-label');
+        var textoOriginal = label ? label.textContent : 'Carregar todos os dados';
+        if (btn) btn.disabled = true;
+        if (label) label.textContent = 'Carregando...';
+
+        return carregarTodasAsVendas()
+            .catch(function(erro) {
+                console.error('Erro ao carregar todas as vendas:', erro);
+                cargaTotalEmCurso = false;
+                if (btn && btn.isConnected) {
+                    btn.disabled = false;
+                    if (label) label.textContent = textoOriginal;
+                }
+                var dark = document.documentElement.classList.contains('dark');
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'Erro',
+                        text: 'Não foi possível carregar todas as vendas. Tente novamente.',
+                        confirmButtonColor: '#059669',
+                        background: dark ? '#0f172a' : '#FFFFFF',
+                        color: dark ? '#F9FAFB' : '#111827'
+                    });
+                } else {
+                    alert('Não foi possível carregar todas as vendas. Tente novamente.');
+                }
+                if (typeof window._restaurarEstadoEdicao === 'function') {
+                    window._restaurarEstadoEdicao({ forcarLimpeza: true });
+                }
+            });
+        // Sucesso completo: fimDaLista vira true dentro do loop e
+        // pararScroll() já cuida de remover este botão da tela.
+    }
+
+    window._vendasSolicitarCargaTotal = dispararCargaTotal;
+
     var btnCarregarTudo = document.getElementById('btn-carregar-tudo');
     if (btnCarregarTudo) {
         btnCarregarTudo.addEventListener('click', function() {
-            if (carregando || fimDaLista) return;
-
-            var label = document.getElementById('btn-carregar-tudo-label');
-            var textoOriginal = label ? label.textContent : 'Carregar todos os dados';
-            btnCarregarTudo.disabled = true;
-            if (label) label.textContent = 'Carregando...';
-
-            carregarTodasAsVendas()
-                .catch(function(erro) {
-                    console.error('Erro ao carregar todas as vendas:', erro);
-                    if (btnCarregarTudo && btnCarregarTudo.isConnected) {
-                        btnCarregarTudo.disabled = false;
-                        if (label) label.textContent = textoOriginal;
-                    }
-                    var dark = document.documentElement.classList.contains('dark');
-                    if (typeof Swal !== 'undefined') {
-                        Swal.fire({
-                            icon: 'error',
-                            title: 'Erro',
-                            text: 'Não foi possível carregar todas as vendas. Tente novamente.',
-                            confirmButtonColor: '#059669',
-                            background: dark ? '#0f172a' : '#FFFFFF',
-                            color: dark ? '#F9FAFB' : '#111827'
-                        });
-                    } else {
-                        alert('Não foi possível carregar todas as vendas. Tente novamente.');
-                    }
-                });
-            // Sucesso completo: fimDaLista vira true dentro do loop e
-            // pararScroll() já cuida de remover este botão da tela.
+            dispararCargaTotal();
         });
     }
 
@@ -4829,70 +4908,167 @@ function ordenarVendasTabela(colIndex, tipo) {
 <script>
 (function() {
     var CHAVE = '_vendas_estado_edicao';
-    var TTL = 30000; // 30 s — expira estado obsoleto
+    var CHAVE_ID = 'pedido_editado_id';
+    var TTL = 120000; // 2 min — cobre o POST e a carga automática do restante
 
-    function _scrollParaPedido(pedidoId) {
-        var tr = document.querySelector('tr.pedido-resumo[data-pedido-id="' + pedidoId + '"]');
-        if (!tr) return false;
-        tr.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        // Pulsa brevemente a linha para destacar visualmente
-        tr.style.transition = 'box-shadow 0.3s ease';
-        tr.style.boxShadow = '0 0 0 3px rgba(5,150,105,0.5)';
-        setTimeout(function() { tr.style.boxShadow = ''; }, 1800);
+    var estadoMemoria = null;
+    var estadoDescartado = false;
+
+    function _seletorPedido(prefixo, pedidoId) {
+        var id = String(pedidoId);
+        var seguro = (window.CSS && CSS.escape)
+            ? CSS.escape(id)
+            : id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        return prefixo + '[data-pedido-id="' + seguro + '"]';
+    }
+
+    function _localizarPedido(pedidoId) {
+        if (!pedidoId) return { tr: null, card: null };
+        return {
+            tr: document.querySelector(_seletorPedido('tr.pedido-resumo', pedidoId)),
+            card: document.querySelector(_seletorPedido('#view-grade > ', pedidoId))
+        };
+    }
+
+    function _estaVisivel(el) {
+        if (!el) return false;
+        var node = el;
+        while (node && node !== document.body) {
+            if (node.classList && (node.classList.contains('hidden') || node.classList.contains('filtro-empresa-oculto'))) {
+                return false;
+            }
+            node = node.parentElement;
+        }
         return true;
     }
 
-    // Exposta globalmente para que pararScroll() possa chamá-la
-    window._restaurarEstadoEdicao = function() {
+    function _limparParametroUrl() {
+        try {
+            var url = new URL(window.location.href);
+            var mudou = false;
+            ['pedido_editado_id', 'pedido_editado'].forEach(function(chave) {
+                if (url.searchParams.has(chave)) {
+                    url.searchParams.delete(chave);
+                    mudou = true;
+                }
+            });
+            if (url.hash && url.hash.indexOf('pedido-editado') !== -1) {
+                url.hash = '';
+                mudou = true;
+            }
+            if (!mudou) return;
+            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        } catch (e) { /* URL inválida */ }
+    }
+
+    function _limparArmazenamento() {
+        try {
+            sessionStorage.removeItem(CHAVE);
+            sessionStorage.removeItem(CHAVE_ID);
+        } catch (e) { /* sessionStorage indisponível */ }
+        _limparParametroUrl();
+    }
+
+    function _concluirBusca() {
+        estadoMemoria = null;
+        estadoDescartado = true;
+        _limparArmazenamento();
+    }
+
+    function _lerEstado() {
+        if (estadoDescartado) return null;
+        if (estadoMemoria) return estadoMemoria;
         try {
             var raw = sessionStorage.getItem(CHAVE);
-            if (!raw) return;
-            var estado = JSON.parse(raw);
-            if (!estado || !estado.pedidoId) return;
-            if (Date.now() - (estado.ts || 0) > TTL) {
-                sessionStorage.removeItem(CHAVE);
+            var pedidoId = '';
+            if (raw) {
+                var estado = JSON.parse(raw);
+                if (!estado || !estado.pedidoId) {
+                    sessionStorage.removeItem(CHAVE);
+                } else if (Date.now() - (estado.ts || 0) > TTL) {
+                    _limparArmazenamento();
+                    estadoDescartado = true;
+                    return null;
+                } else {
+                    pedidoId = String(estado.pedidoId);
+                }
+            }
+            if (!pedidoId) {
+                var simples = sessionStorage.getItem(CHAVE_ID);
+                if (simples) pedidoId = String(simples);
+            }
+            if (!pedidoId) return null;
+            estadoMemoria = { pedidoId: pedidoId };
+            return estadoMemoria;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // Aplica a borda laranja e rola até o elemento visível (tabela ou card).
+    // A classe permanece até o próximo reload — não há setTimeout de remoção.
+    function _destacarPedido(pedidoId) {
+        var els = _localizarPedido(pedidoId);
+        if (!els.tr && !els.card) return false;
+
+        if (els.tr) els.tr.classList.add('pedido-recem-editado');
+        if (els.card) {
+            els.card.classList.add(
+                'pedido-recem-editado',
+                'border-2',
+                'border-orange-500',
+                'ring-2',
+                'ring-orange-500/40',
+                'bg-orange-500/10'
+            );
+        }
+
+        var alvo = null;
+        if (_estaVisivel(els.tr)) alvo = els.tr;
+        else if (_estaVisivel(els.card)) alvo = els.card;
+        if (alvo) {
+            alvo.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return true;
+    }
+
+    // Exposta para pararScroll() e para cada lote do scroll infinito.
+    // apenasSeEncontrado: não dispara carga nem apaga o estado se o pedido
+    // ainda não entrou no DOM.
+    // forcarLimpeza: encerra a busca mesmo sem achar (falha de rede / fim).
+    window._restaurarEstadoEdicao = function(opcoes) {
+        opcoes = opcoes || {};
+        var estado = _lerEstado();
+        if (!estado) return;
+
+        if (_destacarPedido(estado.pedidoId)) {
+            _concluirBusca();
+            return;
+        }
+
+        if (opcoes.apenasSeEncontrado) return;
+
+        if (!opcoes.forcarLimpeza) {
+            var btn = document.getElementById('btn-carregar-tudo');
+            var podeCarregar = !!(btn && !window._vendasTodosCarregados && typeof window._vendasSolicitarCargaTotal === 'function');
+            if (podeCarregar && !window._vendasCargaTotalDisparada) {
+                window._vendasCargaTotalDisparada = true;
+                window._vendasSolicitarCargaTotal();
                 return;
             }
-            sessionStorage.removeItem(CHAVE); // limpa antes de agir
-            _scrollParaPedido(estado.pedidoId);
-        } catch (e) { /* sessionStorage indisponível */ }
+            // Carga ainda em andamento — pararScroll() conclui se não achar.
+            if (podeCarregar || (window._vendasCargaTotalDisparada && !window._vendasTodosCarregados)) {
+                return;
+            }
+        }
+
+        // Todos os dados já estão na página (ou a carga falhou) e o pedido
+        // não existe — filtrado, excluído ou fora do resultado. Encerra.
+        _concluirBusca();
     };
 
     document.addEventListener('DOMContentLoaded', function() {
-        try {
-            var raw = sessionStorage.getItem(CHAVE);
-            if (!raw) return;
-            var estado = JSON.parse(raw);
-            if (!estado || !estado.pedidoId) { sessionStorage.removeItem(CHAVE); return; }
-            if (Date.now() - (estado.ts || 0) > TTL) { sessionStorage.removeItem(CHAVE); return; }
-
-            var btnTudo = document.getElementById('btn-carregar-tudo');
-
-            // Caso 1: a linha já está no DOM (ex.: filtro ?cliente_id= retornou poucos resultados)
-            if (_scrollParaPedido(estado.pedidoId)) {
-                sessionStorage.removeItem(CHAVE);
-                return;
-            }
-
-            // Caso 2: precisamos carregar o restante das páginas primeiro
-            if (estado.allLoaded && btnTudo) {
-                // _restaurarEstadoEdicao() será chamado por pararScroll() quando terminar.
-                // Apenas acionamos o botão aqui.
-                btnTudo.click();
-                // Segurança: se após 25 s o estado ainda existir, limpa.
-                setTimeout(function() { sessionStorage.removeItem(CHAVE); }, 25000);
-            } else if (estado.allLoaded && !btnTudo) {
-                // Todos os dados já estavam na página (sem btn) — scroll imediato.
-                setTimeout(function() {
-                    if (!_scrollParaPedido(estado.pedidoId)) {
-                        sessionStorage.removeItem(CHAVE);
-                    }
-                }, 300);
-            } else {
-                // Dados incompletos / linha fora da página carregada — descarta.
-                sessionStorage.removeItem(CHAVE);
-            }
-        } catch (e) { /* sessionStorage indisponível */ }
+        window._restaurarEstadoEdicao();
     });
 })();
 </script>
