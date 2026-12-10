@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Abrindo WhatsApp</title>
+    {% include '_whatsapp_js.html' %}
+</head>
+<body>
+    <p>Abrindo o WhatsApp…</p>
+    <script>
+        (function () {
+            var telefone = {{ telefone|tojson }};
+            var mensagem = {{ mensagem|tojson }};
+            var url = (typeof gerarUrlWhatsApp === 'function')
+                ? gerarUrlWhatsApp(telefone, mensagem)
+                : '';
+            if (!url) {
+                document.body.textContent = 'Não foi possível abrir o WhatsApp.';
+                return;
+            }
+            var ua = navigator.userAgent || '';
+            var mobile = /Android|iPhone|iPad|iPod/i.test(ua);
+            if (!mobile) {
+                window.location.replace(url);
+                return;
+            }
+            if (typeof abrirWhatsApp === 'function') {
+                abrirWhatsApp(telefone, mensagem);
+            } else {
+                window.location.replace(url);
+            }
+        })();
+    </script>
+</body>
+</html>

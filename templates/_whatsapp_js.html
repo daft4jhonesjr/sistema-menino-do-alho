@@ -1,0 +1,61 @@
+<script>
+/* Abre o WhatsApp Business no Android, wa.me no iOS e o WhatsApp Web no desktop. */
+(function (global) {
+    'use strict';
+
+    function plataformaWhatsApp() {
+        var ua = (global.navigator && global.navigator.userAgent) || '';
+        if (/Android/i.test(ua)) return 'android';
+        if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
+        return 'desktop';
+    }
+
+    function normalizarTelefoneWhatsApp(telefone) {
+        var numero = String(telefone == null ? '' : telefone).replace(/\D/g, '');
+        if (!numero) return '';
+        if (numero.length <= 11) numero = '55' + numero;
+        return numero;
+    }
+
+    function gerarUrlWhatsApp(telefone, texto) {
+        if (texto == null) texto = '';
+        texto = String(texto);
+        var numero = normalizarTelefoneWhatsApp(telefone);
+        if (!numero) return '';
+        var textoCodificado = texto ? encodeURIComponent(texto) : '';
+        var plataforma = plataformaWhatsApp();
+
+        if (plataforma === 'android') {
+            var intent = 'intent://send?phone=' + numero;
+            if (textoCodificado) intent += '&text=' + textoCodificado;
+            return intent + '#Intent;scheme=whatsapp;package=com.whatsapp.w4b;end';
+        }
+
+        if (plataforma === 'ios') {
+            var iosUrl = 'https://wa.me/' + numero;
+            if (textoCodificado) iosUrl += '?text=' + textoCodificado;
+            return iosUrl;
+        }
+
+        var webUrl = 'https://web.whatsapp.com/send?phone=' + numero;
+        if (textoCodificado) webUrl += '&text=' + textoCodificado;
+        return webUrl;
+    }
+
+    function abrirWhatsApp(telefone, texto) {
+        if (texto == null) texto = '';
+        var url = gerarUrlWhatsApp(telefone, texto);
+        if (!url) return false;
+        if (plataformaWhatsApp() === 'desktop') {
+            var aba = global.open(url, '_blank');
+            if (!aba) global.location.href = url;
+            return true;
+        }
+        global.location.href = url;
+        return true;
+    }
+
+    global.gerarUrlWhatsApp = gerarUrlWhatsApp;
+    global.abrirWhatsApp = abrirWhatsApp;
+})(window);
+</script>

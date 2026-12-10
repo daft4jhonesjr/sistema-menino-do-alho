@@ -603,7 +603,7 @@ def ver_boleto_venda(id):
 
 @documentos_bp.route('/venda/<int:id>/whatsapp')
 def enviar_whatsapp_boleto(id):
-    """Redireciona para o WhatsApp com mensagem de cobrança e link do boleto."""
+    """Abre o WhatsApp com a cobrança do boleto, no app Business, no iOS ou no WhatsApp Web."""
     venda = query_tenant(Venda).options(joinedload(Venda.cliente)).filter_by(id=id).first_or_404()
     if not (venda.caminho_boleto or '').strip():
         flash('Boleto não vinculado a este pedido. Vincule um boleto antes de enviar cobrança.', 'error')
@@ -633,9 +633,11 @@ def enviar_whatsapp_boleto(id):
         f"📄 Acesse ou baixe seu boleto aqui:\n{link_boleto}\n\n"
         f"Qualquer dúvida, estamos à disposição!"
     )
-    mensagem_codificada = urllib.parse.quote(mensagem)
-    url_whatsapp = f"https://wa.me/{telefone_limpo}?text={mensagem_codificada}"
-    return redirect(url_whatsapp)
+    return render_template(
+        'whatsapp_abrir.html',
+        telefone=telefone_limpo,
+        mensagem=mensagem,
+    )
 
 
 @documentos_bp.route('/venda/<int:id>/ver_nf')

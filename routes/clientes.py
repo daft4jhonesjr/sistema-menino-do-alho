@@ -1166,7 +1166,12 @@ def extrato_whatsapp(cliente_id):
     )
     url_whatsapp = f"https://wa.me/{telefone_limpo}?text={urllib.parse.quote(mensagem)}"
 
-    return jsonify({'ok': True, 'wa_url': url_whatsapp})
+    return jsonify({
+        'ok': True,
+        'wa_url': url_whatsapp,
+        'telefone': telefone_limpo,
+        'mensagem': mensagem,
+    })
 
 
 @clientes_bp.route('/bulk_delete_clientes', methods=['POST'])

@@ -118,6 +118,7 @@
         </div>
     </div>
     {% if not para_arquivo %}
+    {% include '_whatsapp_js.html' %}
     <script>
         window.getCsrfHeaders = function() {
             var meta = document.querySelector('meta[name="csrf-token"]');
@@ -141,11 +142,15 @@
             })
             .then(function(r) { return r.json().then(function(data) { return { okHttp: r.ok, data: data }; }); })
             .then(function(res) {
-                if (!res.data || !res.data.ok || !res.data.wa_url) {
+                if (!res.data || !res.data.ok || (!res.data.telefone && !res.data.wa_url)) {
                     alert((res.data && res.data.erro) ? res.data.erro : 'Não foi possível abrir o WhatsApp.');
                     return;
                 }
-                window.open(res.data.wa_url, '_blank');
+                if (res.data.telefone && typeof abrirWhatsApp === 'function') {
+                    abrirWhatsApp(res.data.telefone, res.data.mensagem || '');
+                } else {
+                    window.open(res.data.wa_url, '_blank');
+                }
             })
             .catch(function() {
                 alert('Erro de conexão ao preparar o envio pelo WhatsApp.');
