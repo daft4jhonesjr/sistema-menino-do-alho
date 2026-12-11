@@ -1,0 +1,75 @@
+{% if not blocos_vencidos %}
+<div class="px-6 py-8 text-center text-gray-500 dark:text-gray-400">
+    Nenhuma venda com pagamento pendente e data de vencimento ultrapassada foi encontrada.
+</div>
+{% else %}
+<div class="space-y-5 p-3 sm:p-4">
+    {% for bloco in blocos_vencidos %}
+    {% if bloco.chave == 'BOLETO' %}
+        {% set borda = 'border-blue-300 dark:border-blue-700' %}
+        {% set cabecalho = 'bg-blue-600 text-white' %}
+        {% set rodape = 'bg-blue-50 text-blue-900 border-blue-200 dark:bg-blue-950/40 dark:text-blue-100 dark:border-blue-800' %}
+    {% elif bloco.chave == 'CHEQUE' %}
+        {% set borda = 'border-amber-300 dark:border-amber-700' %}
+        {% set cabecalho = 'bg-amber-500 text-amber-950' %}
+        {% set rodape = 'bg-amber-50 text-amber-950 border-amber-200 dark:bg-amber-950/40 dark:text-amber-100 dark:border-amber-800' %}
+    {% elif bloco.chave == 'DINHEIRO' %}
+        {% set borda = 'border-emerald-300 dark:border-emerald-700' %}
+        {% set cabecalho = 'bg-emerald-600 text-white' %}
+        {% set rodape = 'bg-emerald-50 text-emerald-950 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-100 dark:border-emerald-800' %}
+    {% elif bloco.chave == 'PIX' %}
+        {% set borda = 'border-violet-300 dark:border-violet-700' %}
+        {% set cabecalho = 'bg-violet-600 text-white' %}
+        {% set rodape = 'bg-violet-50 text-violet-950 border-violet-200 dark:bg-violet-950/40 dark:text-violet-100 dark:border-violet-800' %}
+    {% else %}
+        {% set borda = 'border-gray-300 dark:border-gray-600' %}
+        {% set cabecalho = 'bg-gray-600 text-white' %}
+        {% set rodape = 'bg-gray-50 text-gray-900 border-gray-200 dark:bg-gray-900/60 dark:text-gray-100 dark:border-gray-700' %}
+    {% endif %}
+    <section class="overflow-hidden rounded-xl border-2 {{ borda }} bg-white dark:bg-gray-800 shadow-sm">
+        <header class="px-4 py-3 {{ cabecalho }}">
+            <h3 class="text-sm font-bold tracking-wide">{{ bloco.chave }} ({{ bloco.texto_quantidade }})</h3>
+        </header>
+        <div class="overflow-x-auto w-full">
+            <table class="tabela-vendas-bloco w-full whitespace-nowrap min-w-max divide-y divide-gray-200 dark:divide-gray-700 no-resize" data-disable-resize="true" data-bulk-module="vendas">
+                <thead class="bg-gray-50 dark:bg-gray-900/50">
+                    <tr>
+                        <th class="px-2 py-3 text-center text-xs font-bold text-gray-400 dark:text-gray-500 w-8">#</th>
+                        <th class="px-3 py-3 text-center w-12">
+                            <input type="checkbox" class="bulk-master-grupo rounded border-gray-300 dark:border-gray-600 text-emerald-600 focus:ring-emerald-500" title="Selecionar {{ bloco.chave }}" aria-label="Selecionar {{ bloco.chave }}">
+                        </th>
+                        <th class="px-4 py-3 text-left w-12"></th>
+                        <th onclick="ordenarVendasTabela(3, 'numero', this)" data-sort-col="3" class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap cursor-pointer select-none">Data</th>
+                        <th onclick="ordenarVendasTabela(4, 'texto', this)" data-sort-col="4" class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap cursor-pointer select-none">Cliente</th>
+                        <th onclick="ordenarVendasTabela(5, 'texto', this)" data-sort-col="5" class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap cursor-pointer select-none">NF</th>
+                        <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">Preço Unit.</th>
+                        <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">Qtd Total</th>
+                        <th onclick="ordenarVendasTabela(8, 'numero', this)" data-sort-col="8" class="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap cursor-pointer select-none">Valor Total</th>
+                        <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">Lucro Total</th>
+                        <th onclick="ordenarVendasTabela(10, 'numero', this)" data-sort-col="10" class="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap cursor-pointer select-none">Margem</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">Vencimento</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">Empresa</th>
+                        <th onclick="ordenarVendasTabela(13, 'texto', this)" data-sort-col="13" class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap cursor-pointer select-none">Situação</th>
+                        <th onclick="ordenarVendasTabela(14, 'texto', this)" data-sort-col="14" class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap cursor-pointer select-none">Forma Pagto</th>
+                        <th class="px-3 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider min-w-[180px] whitespace-nowrap">Ações</th>
+                    </tr>
+                </thead>
+                <tbody class="vendas-tbody bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
+                    {% with pedidos=bloco.pedidos %}
+                    {% include '_linhas_venda.html' %}
+                    {% endwith %}
+                </tbody>
+            </table>
+        </div>
+        <footer class="px-4 py-3 border-t flex justify-end items-center gap-3 {{ rodape }}">
+            <span class="text-xs font-semibold uppercase tracking-wider">Total {{ bloco.rotulo }}:</span>
+            <span class="text-lg font-bold valor-financeiro">{{ bloco.subtotal|formato_moeda }}</span>
+        </footer>
+    </section>
+    {% endfor %}
+    <div class="rounded-xl border-2 border-red-700 bg-red-600 px-5 py-4 text-white shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <span class="text-sm font-bold tracking-wide">SOMA TOTAL GERAL (Todos os Vencidos)</span>
+        <span class="text-2xl font-bold valor-financeiro">{{ soma_vencidos_geral|formato_moeda }}</span>
+    </div>
+</div>
+{% endif %}

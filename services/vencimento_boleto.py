@@ -1,23 +1,30 @@
-"""Prazo comercial e vencimento de boleto.
+"""Prazo comercial e vencimento do pedido.
 
-``prazo_dias`` é o prazo combinado (30, 45, à vista). Ele vale para
-qualquer forma de pagamento e não cria cobrança.
+``prazo_dias`` é o prazo combinado (30, 45, à vista).
 
-``data_vencimento`` é a data em que o boleto vence. Ela entra de dois
-jeitos:
+Para PIX, cheque e dinheiro, informar ``prazo_dias`` > 0 grava
+``data_vencimento = data_venda + prazo_dias``. Limpar o prazo limpa a
+data. Boleto não deriva a data do prazo: o vencimento oficial vem do
+PDF vinculado ou de uma data digitada à mão.
 
-* vínculo do PDF do boleto (``Venda.aplicar_vencimento_e_prazo``);
-* data digitada na edição em massa.
-
-Cheque, PIX, dinheiro e transferência ficam com ``data_vencimento``
-vazia quando só o prazo foi informado. Uma data digitada à mão nessas
-formas é preservada, mas o alerta de boletos vencidos só conta pedido
-que é boleto de fato (forma BOLETO ou arquivo de boleto vinculado).
+Qualquer pedido pendente ou parcial com ``data_vencimento`` anterior a
+hoje entra no alerta e no filtro de vencidos, seja boleto, cheque,
+dinheiro ou PIX.
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+
+FORMAS_VENCIMENTO_POR_PRAZO = frozenset({'PIX', 'CHEQUE', 'DINHEIRO'})
+
+ORDEM_BLOCOS_VENCIDOS = (
+    ('BOLETO', 'Boleto'),
+    ('CHEQUE', 'Cheque'),
+    ('DINHEIRO', 'Dinheiro'),
+    ('PIX', 'Pix'),
+    ('OUTROS', 'Outros'),
+)
 
 
 def _como_data(valor):
@@ -28,61 +35,109 @@ def _como_data(valor):
     return None
 
 
+def _forma_norm(forma) -> str:
+    return str(forma or '').strip().upper()
+
+
 def cobranca_de_boleto(forma_pagamento, caminho_boleto=None) -> bool:
     """True quando a cobrança é boleto pela forma ou pelo arquivo vinculado."""
-    if 'BOLETO' in str(forma_pagamento or '').strip().upper():
+    if 'BOLETO' in _forma_norm(forma_pagamento):
         return True
     return bool(str(caminho_boleto or '').strip())
 
 
-def registrar_prazo_comercial(venda, prazo_dias):
-    """Grava o prazo e não deriva ``data_vencimento``.
+def forma_calcula_vencimento_por_prazo(forma_pagamento) -> bool:
+    """PIX, cheque e dinheiro calculam o vencimento a partir do prazo."""
+    forma = _forma_norm(forma_pagamento)
+    if 'BOLETO' in forma:
+        return False
+    if forma in FORMAS_VENCIMENTO_POR_PRAZO:
+        return True
+    return any(token in forma for token in FORMAS_VENCIMENTO_POR_PRAZO)
 
-    Criar venda, editar venda e editar em massa usam esta função.
-    A data de vencimento continua só no vínculo do boleto ou quando
-    o operador informa a data explicitamente.
+
+def registrar_prazo_comercial(venda, prazo_dias):
+    """Grava o prazo e, em PIX/cheque/dinheiro, o vencimento derivado.
+
+    Boleto só recebe ``prazo_dias``. A data do boleto continua no vínculo
+    do PDF ou na data digitada na edição em massa
+    (``aplicar_vencimento_e_prazo``), que não passa por aqui.
+
+    Prazo vazio ou zero em PIX, cheque e dinheiro limpa ``data_vencimento``.
     """
     venda.prazo_dias = prazo_dias
+    if not forma_calcula_vencimento_por_prazo(getattr(venda, 'forma_pagamento', None)):
+        return
+
+    if prazo_dias is None:
+        venda.data_vencimento = None
+        return
+    try:
+        dias = int(prazo_dias)
+    except (TypeError, ValueError):
+        venda.data_vencimento = None
+        return
+    if dias <= 0:
+        venda.data_vencimento = None
+        return
+
+    base = _como_data(getattr(venda, 'data_venda', None))
+    if base is None:
+        return
+    venda.data_vencimento = base + timedelta(days=dias)
 
 
-def pedido_conta_como_boleto_vencido(pedido, hoje) -> bool:
-    """Pedido pendente, com vencimento ultrapassado, que é cobrança de boleto.
-
-    Cheque ou PIX com prazo (ou até com uma data digitada à mão) não
-    entram no alerta nem no filtro de boletos vencidos.
-    """
+def pedido_esta_vencido(pedido, hoje) -> bool:
+    """Pedido pendente ou parcial com vencimento anterior a hoje."""
     situacao = str((pedido or {}).get('situacao') or '').strip().upper()
     if situacao not in ('PENDENTE', 'PARCIAL'):
         return False
     vencimento = _como_data((pedido or {}).get('data_vencimento'))
     hoje_data = _como_data(hoje)
-    if vencimento is None or hoje_data is None or vencimento >= hoje_data:
-        return False
-    if cobranca_de_boleto(
-        (pedido or {}).get('forma_pagamento'),
-        (pedido or {}).get('caminho_boleto'),
-    ):
-        return True
-    for venda in (pedido or {}).get('vendas') or []:
-        if isinstance(venda, dict):
-            forma = venda.get('forma_pagamento')
-            caminho = venda.get('caminho_boleto')
-        else:
-            forma = getattr(venda, 'forma_pagamento', None)
-            caminho = getattr(venda, 'caminho_boleto', None)
-        if cobranca_de_boleto(forma, caminho):
-            return True
-    return False
-
-
-def filtro_sql_cobranca_boleto(modelo_venda):
-    """Cláusula SQL: forma BOLETO ou arquivo de boleto vinculado."""
-    from sqlalchemy import and_, func, or_
-
-    return or_(
-        func.upper(func.coalesce(modelo_venda.forma_pagamento, '')).like('%BOLETO%'),
-        and_(
-            modelo_venda.caminho_boleto.isnot(None),
-            func.trim(modelo_venda.caminho_boleto) != '',
-        ),
+    return (
+        vencimento is not None
+        and hoje_data is not None
+        and vencimento < hoje_data
     )
+
+
+def chave_forma_vencida(forma_pagamento) -> str:
+    """Bloco do filtro de vencidos: BOLETO, CHEQUE, DINHEIRO, PIX ou OUTROS."""
+    forma = _forma_norm(forma_pagamento)
+    if not forma:
+        return 'OUTROS'
+    if 'BOLETO' in forma:
+        return 'BOLETO'
+    for chave in ('CHEQUE', 'DINHEIRO', 'PIX'):
+        if forma == chave or chave in forma:
+            return chave
+    return 'OUTROS'
+
+
+def montar_blocos_vencidos(pedidos):
+    """Agrupa pedidos vencidos por forma, na ordem fixa, sem blocos vazios.
+
+    O subtotal é o valor a receber (``total_saldo_devedor``).
+    """
+    grupos = {chave: [] for chave, _rotulo in ORDEM_BLOCOS_VENCIDOS}
+    for pedido in pedidos or []:
+        grupos[chave_forma_vencida((pedido or {}).get('forma_pagamento'))].append(pedido)
+
+    blocos = []
+    soma = 0.0
+    for chave, rotulo in ORDEM_BLOCOS_VENCIDOS:
+        itens = grupos[chave]
+        if not itens:
+            continue
+        subtotal = sum(float((p or {}).get('total_saldo_devedor') or 0) for p in itens)
+        soma += subtotal
+        quantidade = len(itens)
+        blocos.append({
+            'chave': chave,
+            'rotulo': rotulo,
+            'pedidos': itens,
+            'quantidade': quantidade,
+            'texto_quantidade': '1 pedido' if quantidade == 1 else f'{quantidade} pedidos',
+            'subtotal': subtotal,
+        })
+    return blocos, soma

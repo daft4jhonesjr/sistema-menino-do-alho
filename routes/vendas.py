@@ -88,8 +88,8 @@ from services.query_utils import filtro_ano_data_venda
 from services.files_utils import _deletar_cloudinary_seguro
 from services.pendencia_documental import texto_pendencia_documental
 from services.vencimento_boleto import (
-    filtro_sql_cobranca_boleto,
-    pedido_conta_como_boleto_vencido,
+    montar_blocos_vencidos,
+    pedido_esta_vencido,
     registrar_prazo_comercial,
 )
 from services.faturadora import (
@@ -1560,7 +1560,6 @@ def listar_vendas():
         _q_totais = _q_totais.filter(
             Venda.data_vencimento.isnot(None),
             Venda.data_vencimento < _hoje_totais,
-            filtro_sql_cobranca_boleto(Venda),
         )
     total_geral_a_receber = float(_q_totais.scalar() or 0)
 
@@ -1587,7 +1586,7 @@ def listar_vendas():
         .order_by(desc(Venda.data_venda), desc(Venda.id))
         .with_entities(Venda.id)
     )
-    if not cliente_id:
+    if not cliente_id and not filtro_vencidos:
         subq_ids_select = subq_ids_select.limit(_limite_dinamico)
 
     opcoes_carga = [joinedload(Venda.cliente), joinedload(Venda.produto)]
@@ -1834,9 +1833,9 @@ def listar_vendas():
             dv = doc_boleto.data_vencimento
         pedido['data_vencimento'] = dv
         hoje = get_hoje_brasil()
-        # Alerta vermelho e filtro "vencidos" só para boleto (forma ou arquivo).
-        # Cheque/PIX com prazo, ou com data digitada à mão, não entram.
-        pedido['is_vencido'] = pedido_conta_como_boleto_vencido(pedido, hoje)
+        # Pendente/parcial com vencimento anterior a hoje: boleto, cheque,
+        # dinheiro e PIX. A data pode vir da venda ou do PDF do boleto.
+        pedido['is_vencido'] = pedido_esta_vencido(pedido, hoje)
         pedido['is_vencido_para_abatimento'] = pedido['is_vencido']
 
     n_nf = sum(1 for p in pedidos_agrupados if (p.get('caminho_nf') or '').strip())  # noqa: F841
@@ -2029,9 +2028,10 @@ def listar_vendas():
     per_page = 40
 
     total_pedidos = len(pedidos_agrupados)
-    if cliente_id:
-        # Um cliente no ano cabe na primeira resposta. Sem página 2,
-        # o botão "Carregar todos os dados" não aparece.
+    if cliente_id or filtro_vencidos:
+        # Um cliente no ano, ou a lista agrupada de vencidos, cabe na
+        # primeira resposta. Sem página 2, o scroll infinito não parte
+        # os blocos de forma de pagamento.
         page = 1
         per_page = max(total_pedidos, 1)
     total_pages = ceil(total_pedidos / per_page) if total_pedidos > 0 else 1
@@ -2347,7 +2347,6 @@ def listar_vendas():
                     ['PENDENTE', 'PARCIAL']
                 ),
                 func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA',
-                filtro_sql_cobranca_boleto(Venda),
             )
             .order_by(
                 Venda.data_vencimento.asc(),
@@ -2527,9 +2526,16 @@ def listar_vendas():
         .all()
     )
 
+    blocos_vencidos = None
+    soma_vencidos_geral = 0.0
+    if filtro_vencidos:
+        blocos_vencidos, soma_vencidos_geral = montar_blocos_vencidos(pedidos_paginados)
+
     return render_template(
         'vendas/listar.html',
         pedidos=pedidos_paginados,
+        blocos_vencidos=blocos_vencidos,
+        soma_vencidos_geral=soma_vencidos_geral,
         pagination=pagination,
         produto_filtro=produto_filtro,
         cliente_filtro=cliente_filtro,
@@ -5647,10 +5653,10 @@ def vendas_editar_massa():
                 for item in financeiras:
                     item.aplicar_vencimento_e_prazo(data_venc)
             elif prazo_novo is not None:
-                # Mesma regra da nova venda e da edição individual: prazo
-                # não preenche data_vencimento. Cheque e PIX ficam sem
-                # vencimento automático. Data digitada no campo próprio
-                # continua valendo (ramo data_venc acima).
+                # PIX, cheque e dinheiro: prazo > 0 grava data_venda + prazo.
+                # Data digitada no campo próprio continua valendo (ramo
+                # data_venc acima) e não é recalculada neste pedido.
+                # Boleto só grava o prazo; o vencimento fica no PDF.
                 for item in financeiras:
                     registrar_prazo_comercial(item, prazo_novo)
 

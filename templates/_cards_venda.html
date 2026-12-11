@@ -122,7 +122,10 @@
             📅 Venc.:
             {% if pedido.data_vencimento or pedido.caminho_boleto %}
             {% if pedido.data_vencimento %}
-            <span>{{ pedido.data_vencimento.strftime('%d/%m/%Y') }}</span>
+            <span class="{% if row_vencida %}text-red-600 dark:text-red-400 font-bold{% endif %}">{{ pedido.data_vencimento.strftime('%d/%m/%Y') }}</span>
+            {% if row_vencida %}
+            <i data-lucide="alert-triangle" class="w-3.5 h-3.5 text-red-600 dark:text-red-400 alerta-vencido-pulse" title="Vencido — pagamento pendente"></i>
+            {% endif %}
             {% else %}
             <span class="text-gray-400 dark:text-gray-500">Boleto</span>
             {% endif %}

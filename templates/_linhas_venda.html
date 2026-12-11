@@ -114,7 +114,7 @@
         {% if pedido.data_vencimento or pedido.caminho_boleto %}
         <div class="group inline-flex items-center gap-1" onclick="event.stopPropagation();">
             {% if pedido.data_vencimento %}
-            <span>{{ pedido.data_vencimento.strftime('%d/%m/%Y') }}</span>
+            <span class="{% if row_vencida %}text-red-600 dark:text-red-400 font-bold{% endif %}">{{ pedido.data_vencimento.strftime('%d/%m/%Y') }}</span>
             {% if row_vencida %}
                 <i data-lucide="alert-triangle" class="w-4 h-4 text-red-600 dark:text-red-400 alerta-vencido-pulse" title="Vencido — pagamento pendente"></i>
             {% endif %}

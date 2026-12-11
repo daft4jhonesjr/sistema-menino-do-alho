@@ -22,7 +22,6 @@ from sqlalchemy.orm import joinedload
 from sqlalchemy import func
 
 from models import Venda, Lembrete, Empresa, ItemOrcamento, PagamentoOrcamento
-from services.vencimento_boleto import filtro_sql_cobranca_boleto
 
 
 def gerar_token_calendario(empresa_id: int) -> str:
@@ -307,7 +306,6 @@ def _adicionar_boletos(cal: Calendar, empresa_id: int, inicio: date) -> None:
                 ['PENDENTE', 'PARCIAL']
             ),
             func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA',
-            filtro_sql_cobranca_boleto(Venda),
         )
         .order_by(Venda.data_vencimento.asc(), Venda.cliente_id.asc(), Venda.id.asc())
         .limit(2000)

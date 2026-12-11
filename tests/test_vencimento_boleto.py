@@ -1,17 +1,18 @@
-"""Prazo comercial não vira vencimento; alerta só conta boleto."""
+"""Prazo de PIX, cheque e dinheiro vira vencimento; boleto não."""
 
 from datetime import date
 from types import SimpleNamespace
 
 from services.vencimento_boleto import (
-    cobranca_de_boleto,
-    pedido_conta_como_boleto_vencido,
+    chave_forma_vencida,
+    montar_blocos_vencidos,
+    pedido_esta_vencido,
     registrar_prazo_comercial,
 )
 
 
-def test_prazo_nao_preenche_vencimento_em_nenhuma_forma():
-    for forma in ('CHEQUE', 'PIX', 'BOLETO', 'DINHEIRO', 'TRANSFERENCIA'):
+def test_prazo_preenche_vencimento_em_pix_cheque_e_dinheiro():
+    for forma in ('PIX', 'CHEQUE', 'DINHEIRO', 'Pix', 'cheque'):
         venda = SimpleNamespace(
             forma_pagamento=forma,
             prazo_dias=None,
@@ -20,13 +21,13 @@ def test_prazo_nao_preenche_vencimento_em_nenhuma_forma():
         )
         registrar_prazo_comercial(venda, 30)
         assert venda.prazo_dias == 30
-        assert venda.data_vencimento is None
+        assert venda.data_vencimento == date(2026, 1, 31)
 
 
-def test_prazo_preserva_vencimento_informado_a_mao():
+def test_boleto_nao_deriva_vencimento_do_prazo():
     venda = SimpleNamespace(
-        forma_pagamento='CHEQUE',
-        prazo_dias=10,
+        forma_pagamento='BOLETO',
+        prazo_dias=None,
         data_vencimento=date(2026, 3, 15),
         data_venda=date(2026, 1, 1),
     )
@@ -34,52 +35,96 @@ def test_prazo_preserva_vencimento_informado_a_mao():
     assert venda.prazo_dias == 30
     assert venda.data_vencimento == date(2026, 3, 15)
 
+    registrar_prazo_comercial(venda, None)
+    assert venda.prazo_dias is None
+    assert venda.data_vencimento == date(2026, 3, 15)
 
-def test_cheque_e_pix_com_prazo_nao_entram_no_alerta():
+
+def test_transferencia_nao_deriva_vencimento_do_prazo():
+    venda = SimpleNamespace(
+        forma_pagamento='TRANSFERENCIA',
+        prazo_dias=None,
+        data_vencimento=None,
+        data_venda=date(2026, 1, 1),
+    )
+    registrar_prazo_comercial(venda, 30)
+    assert venda.prazo_dias == 30
+    assert venda.data_vencimento is None
+
+
+def test_prazo_vazio_ou_zero_limpa_vencimento_de_pix_cheque_e_dinheiro():
+    for forma in ('PIX', 'CHEQUE', 'DINHEIRO'):
+        venda = SimpleNamespace(
+            forma_pagamento=forma,
+            prazo_dias=30,
+            data_vencimento=date(2026, 1, 31),
+            data_venda=date(2026, 1, 1),
+        )
+        registrar_prazo_comercial(venda, None)
+        assert venda.data_vencimento is None
+        registrar_prazo_comercial(venda, 10)
+        assert venda.data_vencimento == date(2026, 1, 11)
+        registrar_prazo_comercial(venda, 0)
+        assert venda.data_vencimento is None
+
+
+def test_formas_vencidas_entram_no_alerta():
     hoje = date(2026, 12, 11)
-    for forma in ('CHEQUE', 'PIX'):
+    for forma in ('BOLETO', 'CHEQUE', 'DINHEIRO', 'PIX'):
         pedido = {
             'situacao': 'PENDENTE',
             'forma_pagamento': forma,
-            'caminho_boleto': None,
             'data_vencimento': date(2026, 11, 1),
-            'vendas': [SimpleNamespace(forma_pagamento=forma, caminho_boleto=None)],
         }
-        assert pedido_conta_como_boleto_vencido(pedido, hoje) is False
+        assert pedido_esta_vencido(pedido, hoje) is True
 
-
-def test_boleto_vencido_entra_no_alerta():
-    hoje = date(2026, 12, 11)
-    pedido = {
-        'situacao': 'PENDENTE',
-        'forma_pagamento': 'BOLETO',
-        'caminho_boleto': None,
-        'data_vencimento': date(2026, 11, 1),
-        'vendas': [],
-    }
-    assert pedido_conta_como_boleto_vencido(pedido, hoje) is True
-
-
-def test_pix_com_boleto_vinculado_entra_no_alerta():
-    hoje = date(2026, 12, 11)
-    pedido = {
+    parcial = {
         'situacao': 'PARCIAL',
         'forma_pagamento': 'PIX',
-        'caminho_boleto': 'boletos/a.pdf',
         'data_vencimento': date(2026, 11, 1),
-        'vendas': [],
     }
-    assert pedido_conta_como_boleto_vencido(pedido, hoje) is True
-    assert cobranca_de_boleto('PIX', None) is False
-    assert cobranca_de_boleto('CHEQUE', 'boletos/a.pdf') is True
+    assert pedido_esta_vencido(parcial, hoje) is True
 
 
-def test_boleto_ainda_nao_vencido_fica_de_fora():
+def test_pago_futuro_e_sem_data_ficam_de_fora():
     hoje = date(2026, 12, 11)
-    pedido = {
+    assert pedido_esta_vencido({
+        'situacao': 'PAGO',
+        'forma_pagamento': 'BOLETO',
+        'data_vencimento': date(2026, 11, 1),
+    }, hoje) is False
+    assert pedido_esta_vencido({
+        'situacao': 'PENDENTE',
+        'forma_pagamento': 'CHEQUE',
+        'data_vencimento': date(2026, 12, 20),
+    }, hoje) is False
+    assert pedido_esta_vencido({
+        'situacao': 'PENDENTE',
+        'forma_pagamento': 'PIX',
+        'data_vencimento': None,
+    }, hoje) is False
+    assert pedido_esta_vencido({
         'situacao': 'PENDENTE',
         'forma_pagamento': 'BOLETO',
-        'data_vencimento': date(2026, 12, 20),
-        'vendas': [],
-    }
-    assert pedido_conta_como_boleto_vencido(pedido, hoje) is False
+        'data_vencimento': hoje,
+    }, hoje) is False
+
+
+def test_blocos_respeitam_ordem_e_pulam_vazios():
+    pedidos = [
+        {'forma_pagamento': 'PIX', 'total_saldo_devedor': 100},
+        {'forma_pagamento': 'BOLETO', 'total_saldo_devedor': 50},
+        {'forma_pagamento': 'BOLETO', 'total_saldo_devedor': 25},
+        {'forma_pagamento': None, 'total_saldo_devedor': 10},
+        {'forma_pagamento': 'TRANSFERENCIA', 'total_saldo_devedor': 5},
+    ]
+    blocos, soma = montar_blocos_vencidos(pedidos)
+    assert [b['chave'] for b in blocos] == ['BOLETO', 'PIX', 'OUTROS']
+    assert blocos[0]['quantidade'] == 2
+    assert blocos[0]['subtotal'] == 75
+    assert blocos[0]['texto_quantidade'] == '2 pedidos'
+    assert blocos[1]['texto_quantidade'] == '1 pedido'
+    assert blocos[2]['quantidade'] == 2
+    assert soma == 190
+    assert chave_forma_vencida('cheque') == 'CHEQUE'
+    assert chave_forma_vencida('') == 'OUTROS'

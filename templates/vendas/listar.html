@@ -177,7 +177,8 @@
     .pedido-detalhes { transition: opacity 0.2s ease-in-out; }
     .pedido-resumo { user-select: none; }
     .filtro-empresa-oculto { display: none !important; }
-    #vendas-tbody { counter-reset: contador-vendas; }
+    #vendas-tbody,
+    .vendas-tbody { counter-reset: contador-vendas; }
     tr.pedido-resumo:not(.filtro-empresa-oculto) { counter-increment: contador-vendas; }
     .celula-numero::before { content: counter(contador-vendas); }
     .badge-situacao-toggle:hover { opacity: 0.9; }
@@ -1308,6 +1309,9 @@
         </div>
     </div>
     <div id="view-lista" class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm dark:shadow-none">
+        {% if filtro_vencidos %}
+        {% include 'vendas/_blocos_vencidos.html' %}
+        {% else %}
         <div class="overflow-x-auto w-full">
             <table class="w-full whitespace-nowrap min-w-max divide-y divide-gray-200 dark:divide-gray-700 no-resize" data-disable-resize="true" data-bulk-module="vendas" data-table-id="vendas" id="tabela-vendas">
                 <thead class="bg-gray-50 dark:bg-gray-900/50">
@@ -1486,6 +1490,7 @@
             <span class="text-lg font-bold text-amber-900 dark:text-amber-200 valor-financeiro">{{ total_geral_a_receber|formato_moeda }}</span>
         </div>
         {% endif %}
+        {% endif %}
     </div>
 
     <!-- Vista em Cards (Grade) -->
@@ -1493,7 +1498,25 @@
        re-render via /vendas?ajax=1 (paginação infinita) fiquem 100% iguais.
        O partial já encapsula {% if pedidos %}{% for pedido in pedidos %}...{% endfor %}{% endif %}. #}
     <div id="view-grade" class="hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-4">
-        {% if pedidos %}
+        {% if filtro_vencidos and blocos_vencidos %}
+        {% for bloco in blocos_vencidos %}
+        <div class="col-span-full rounded-lg px-4 py-2 text-sm font-bold tracking-wide
+            {% if bloco.chave == 'BOLETO' %}bg-blue-600 text-white
+            {% elif bloco.chave == 'CHEQUE' %}bg-amber-500 text-amber-950
+            {% elif bloco.chave == 'DINHEIRO' %}bg-emerald-600 text-white
+            {% elif bloco.chave == 'PIX' %}bg-violet-600 text-white
+            {% else %}bg-gray-600 text-white{% endif %}">
+            {{ bloco.chave }} ({{ bloco.texto_quantidade }}) — Total {{ bloco.rotulo }}: {{ bloco.subtotal|formato_moeda }}
+        </div>
+        {% with pedidos=bloco.pedidos %}
+        {% include '_cards_venda.html' %}
+        {% endwith %}
+        {% endfor %}
+        <div class="col-span-full rounded-lg bg-red-600 text-white px-4 py-3 flex justify-between items-center">
+            <span class="text-sm font-bold">SOMA TOTAL GERAL (Todos os Vencidos)</span>
+            <span class="text-xl font-bold">{{ soma_vencidos_geral|formato_moeda }}</span>
+        </div>
+        {% elif pedidos %}
         {% include '_cards_venda.html' %}
         {% else %}
         <div class="col-span-full bg-white dark:bg-gray-800 p-10 rounded-xl text-center text-gray-500 dark:text-gray-400 italic border border-gray-100 dark:border-gray-700">
@@ -2234,7 +2257,7 @@
     };
 
     function initAccordion() {
-        var tbodyAcc = document.getElementById('vendas-tbody');
+        var tbodyAcc = document.getElementById('view-lista') || document.getElementById('vendas-tbody');
         if (!tbodyAcc || tbodyAcc.hasAttribute('data-accordion-delegated')) return;
         tbodyAcc.setAttribute('data-accordion-delegated', 'true');
 
@@ -2378,8 +2401,9 @@
         }
     }
 
-    if (tbody) {
-        tbody.addEventListener('click', handleBadgeClick);
+    var raizListaStatus = document.getElementById('view-lista') || tbody;
+    if (raizListaStatus) {
+        raizListaStatus.addEventListener('click', handleBadgeClick);
     }
 
     var viewGrade = document.getElementById('view-grade');
@@ -3173,7 +3197,23 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function getRowChecks() {
-        return document.querySelectorAll('#vendas-tbody .bulk-row-check');
+        var raiz = document.getElementById('view-lista') || document.getElementById('vendas-tbody');
+        if (!raiz) return [];
+        return raiz.querySelectorAll('.bulk-row-check');
+    }
+
+    function sincronizarMastersGrupo() {
+        document.querySelectorAll('.bulk-master-grupo').forEach(function(m) {
+            var tabela = m.closest('table');
+            if (!tabela) return;
+            var locais = tabela.querySelectorAll('tbody .bulk-row-check');
+            var marcados = 0;
+            for (var i = 0; i < locais.length; i++) {
+                if (locais[i].checked) marcados++;
+            }
+            m.checked = locais.length > 0 && marcados === locais.length;
+            m.indeterminate = marcados > 0 && marcados < locais.length;
+        });
     }
 
     function updateBar() {
@@ -3190,6 +3230,7 @@ document.addEventListener('DOMContentLoaded', function() {
             master.checked = n === checks.length && checks.length > 0;
             master.indeterminate = n > 0 && n < checks.length;
         }
+        sincronizarMastersGrupo();
     }
 
     if (master) {
@@ -3201,16 +3242,33 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    document.getElementById('vendas-tbody').addEventListener('change', function(e) {
-        if (e.target.classList.contains('bulk-row-check')) {
-            updateBar();
-        }
-    });
+    var raizSelecao = document.getElementById('view-lista') || document.getElementById('vendas-tbody');
+    if (raizSelecao) {
+        raizSelecao.addEventListener('change', function(e) {
+            if (e.target.classList.contains('bulk-master-grupo')) {
+                var tabela = e.target.closest('table');
+                if (!tabela) return;
+                var on = e.target.checked;
+                tabela.querySelectorAll('tbody .bulk-row-check').forEach(function(c) {
+                    c.checked = on;
+                });
+                updateBar();
+                return;
+            }
+            if (e.target.classList.contains('bulk-row-check')) {
+                updateBar();
+            }
+        });
+    }
 
     if (barCancel) {
         barCancel.addEventListener('click', function() {
             getRowChecks().forEach(function(c) { c.checked = false; });
             if (master) { master.checked = false; master.indeterminate = false; }
+            document.querySelectorAll('.bulk-master-grupo').forEach(function(m) {
+                m.checked = false;
+                m.indeterminate = false;
+            });
             bar.classList.add('hidden');
         });
     }
@@ -5295,7 +5353,7 @@ document.addEventListener('DOMContentLoaded', function() {
     // Accordion já usa delegação em #vendas-tbody (initAccordion no script anterior)
     function initAccordion() {
         if (typeof window.togglePedidoAccordion === 'function') {
-            var tbodyAcc = document.getElementById('vendas-tbody');
+            var tbodyAcc = document.getElementById('view-lista') || document.getElementById('vendas-tbody');
             if (tbodyAcc && !tbodyAcc.hasAttribute('data-accordion-delegated')) {
                 tbodyAcc.setAttribute('data-accordion-delegated', 'true');
                 tbodyAcc.addEventListener('click', function(e) {
@@ -5359,8 +5417,10 @@ function _extrairValorOrdenacaoVendas(tr, colIndex, tipo) {
     return texto;
 }
 
-function _atualizarIndicadoresSortVendas(colAtiva, dir) {
-    var ths = document.querySelectorAll('#tabela-vendas thead th[data-sort-col]');
+function _atualizarIndicadoresSortVendas(colAtiva, dir, tabela) {
+    var raiz = tabela || document.getElementById('tabela-vendas');
+    if (!raiz) return;
+    var ths = raiz.querySelectorAll('thead th[data-sort-col]');
     ths.forEach(function(th) {
         var ind = th.querySelector('.sort-indicator');
         if (!ind) return;
@@ -5377,8 +5437,9 @@ function _atualizarIndicadoresSortVendas(colAtiva, dir) {
     });
 }
 
-function ordenarVendasTabela(colIndex, tipo) {
-    var tbody = document.getElementById('vendas-tbody');
+function ordenarVendasTabela(colIndex, tipo, origem) {
+    var tabela = (origem && origem.closest) ? origem.closest('table') : document.getElementById('tabela-vendas');
+    var tbody = tabela ? tabela.querySelector('tbody') : document.getElementById('vendas-tbody');
     if (!tbody) return;
 
     var linhasResumo = Array.prototype.slice.call(tbody.querySelectorAll('tr.pedido-resumo'));
@@ -5425,7 +5486,7 @@ function ordenarVendasTabela(colIndex, tipo) {
     });
     tbody.appendChild(fragment);
 
-    _atualizarIndicadoresSortVendas(colIndex, dir);
+    _atualizarIndicadoresSortVendas(colIndex, dir, tabela);
 }
 
 // Restaura coluna e direção sem depender de um clique. ordenarVendasTabela
@@ -9034,14 +9095,14 @@ document.addEventListener('click', function(ev) {
     }
 
     function coletarPedidos() {
-        var tabela = document.getElementById('tabela-vendas');
-        if (!tabela) return [];
+        var raiz = document.getElementById('view-lista') || document.getElementById('tabela-vendas');
+        if (!raiz) return [];
 
-        var idxNf = indiceColuna(tabela, 'NF');
-        var idxValor = indiceColuna(tabela, 'VALOR TOTAL');
         var pedidos = [];
-
-        linhasConsideradas(tabela).forEach(function(tr) {
+        linhasConsideradas(raiz).forEach(function(tr) {
+            var tabela = tr.closest('table') || raiz;
+            var idxNf = indiceColuna(tabela, 'NF');
+            var idxValor = indiceColuna(tabela, 'VALOR TOTAL');
             var nf = lerNf(tr, idxNf);
             if (!nf) return;
             pedidos.push({

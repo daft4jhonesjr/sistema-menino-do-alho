@@ -91,21 +91,36 @@ def _query_vendas(empresa_id=None):
 
 
 def _contar_boletos(hoje, empresa_id=None) -> dict[str, int]:
-    """Conta vendas com boleto vencido ou vencendo hoje (PENDENTE/PARCIAL).
+    """Conta pedidos vencidos ou que vencem hoje (PENDENTE/PARCIAL).
 
-    Só entra cobrança de boleto (forma BOLETO ou arquivo vinculado).
-    Cheque e PIX com prazo, ou com data digitada à mão, ficam de fora.
+    O número de vencidos usa o mesmo agrupamento da tabela
+    ``listar_vendas?filtro_vencidos=1``: boleto, cheque, dinheiro e PIX.
     """
-    from models import Venda
-    from services.vencimento_boleto import filtro_sql_cobranca_boleto
+    from flask import has_request_context, session
 
-    base = _query_vendas(empresa_id).filter(
-        Venda.situacao.in_(['PENDENTE', 'PARCIAL']),
-        Venda.data_vencimento.isnot(None),
-        filtro_sql_cobranca_boleto(Venda),
+    from app import _contar_cobrancas_pendentes_visiveis, empresa_id_atual
+
+    ano = getattr(hoje, 'year', None)
+    eid = empresa_id
+    if has_request_context():
+        ano = session.get('ano_ativo', ano)
+        if eid is None:
+            eid = empresa_id_atual()
+    if eid is None:
+        return {'vencidos': 0, 'hoje': 0, 'total': 0}
+
+    vencidos = int(
+        _contar_cobrancas_pendentes_visiveis(
+            empresa_id=eid, ano=ano, quando='vencidos'
+        )
+        or 0
     )
-    vencidos = int(base.filter(Venda.data_vencimento < hoje).count() or 0)
-    hoje_count = int(base.filter(Venda.data_vencimento == hoje).count() or 0)
+    hoje_count = int(
+        _contar_cobrancas_pendentes_visiveis(
+            empresa_id=eid, ano=ano, quando='hoje'
+        )
+        or 0
+    )
     return {'vencidos': vencidos, 'hoje': hoje_count, 'total': vencidos + hoje_count}
 
 
@@ -270,7 +285,7 @@ def montar_alertas_pendencias(
             alertas.append({
                 'tipo': 'boletos',
                 'id': 'alerta_boletos',
-                'titulo': 'Vencimento de Boletos',
+                'titulo': 'Vencimentos',
                 'mensagem': f'Há {detalhe} para acompanhar.',
                 'count': boletos['total'],
                 'detalhes': boletos,

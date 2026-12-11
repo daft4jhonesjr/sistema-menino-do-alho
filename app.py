@@ -4880,8 +4880,12 @@ def injetar_datas():
         return dict(hoje=hoje, ontem=hoje - timedelta(days=1))
 
 
-def _contar_cobrancas_pendentes_visiveis():
+def _contar_cobrancas_pendentes_visiveis(empresa_id=None, ano=None, quando='vencidos'):
     """Conta pedidos vencidos com as mesmas regras de ``listar_vendas?filtro_vencidos=1``.
+
+    Entram boleto, cheque, dinheiro e PIX (e qualquer outra forma com data)
+    quando o pedido está PENDENTE ou PARCIAL e ``data_vencimento`` é anterior
+    a hoje. ``quando='hoje'`` conta o que vence no dia, fora desse filtro.
 
     Diferenças históricas que geravam inconsistência (ex.: alerta 5 vs tabela 4):
     - A notificação contava **vendas** individuais; a tabela lista **pedidos**
@@ -4890,8 +4894,6 @@ def _contar_cobrancas_pendentes_visiveis():
       segue a mesma regra (não exclui Bacalhau nem outro tipo).
     - A listagem resolve ``data_vencimento`` via Documento (caminho_boleto)
       quando a venda não tem a data; o caminho admin antigo ignorava isso.
-    - Só conta cobrança de boleto (forma BOLETO ou arquivo vinculado).
-      Cheque e PIX com prazo, mesmo com data gravada, não entram.
     - A situacao efetiva é a do **pedido agregado**, não a de cada linha.
 
     Performance (P0 — laudo de crash intermitente em páginas não relacionadas,
@@ -4912,8 +4914,11 @@ def _contar_cobrancas_pendentes_visiveis():
         from services.query_utils import filtro_ano_data_venda
 
         hoje = get_hoje_brasil()
-        ano_ativo = session.get('ano_ativo', datetime.now().year)
-        eid = empresa_id_atual()
+        if ano is None:
+            ano_ativo = session.get('ano_ativo', datetime.now().year)
+        else:
+            ano_ativo = int(ano)
+        eid = empresa_id if empresa_id is not None else empresa_id_atual()
         if eid is None:
             return 0
 
@@ -4961,15 +4966,6 @@ def _contar_cobrancas_pendentes_visiveis():
                 func.sum(nao_pago_financeira).label('qtd_nao_pago'),
                 func.min(Venda.data_vencimento).label('dv_direto'),
                 func.min(Venda.caminho_boleto).label('caminho_repr'),
-                func.max(
-                    case(
-                        (
-                            func.upper(func.coalesce(Venda.forma_pagamento, '')).like('%BOLETO%'),
-                            1,
-                        ),
-                        else_=0,
-                    )
-                ).label('tem_forma_boleto'),
             )
             .select_from(Venda)
             .join(Cliente, Venda.cliente_id == Cliente.id)
@@ -5009,12 +5005,13 @@ def _contar_cobrancas_pendentes_visiveis():
             if situacao_pedido not in ('PENDENTE', 'PARCIAL'):
                 continue
 
-            tem_boleto = bool(g.tem_forma_boleto) or bool(
-                str(g.caminho_repr or '').strip()
-            )
             if g.dv_direto is not None:
-                # Cheque/PIX com data gravada (prazo ou digitação) não contam.
-                if tem_boleto and g.dv_direto < hoje:
+                conta = (
+                    g.dv_direto == hoje
+                    if quando == 'hoje'
+                    else g.dv_direto < hoje
+                )
+                if conta:
                     total += 1
             elif g.caminho_repr and str(g.caminho_repr).strip():
                 pendentes_sem_dv_direto.append(g.caminho_repr)
@@ -5022,7 +5019,23 @@ def _contar_cobrancas_pendentes_visiveis():
         # Fallback em lote (uma única query) para pedidos sem data_vencimento
         # direta na venda, mas com um boleto vinculado (Documento).
         if pendentes_sem_dv_direto:
-            docs_boleto = query_documentos_tenant().with_entities(
+            em_request = False
+            eid_sessao = None
+            try:
+                from flask import has_request_context
+                em_request = has_request_context()
+                if em_request:
+                    eid_sessao = empresa_id_atual()
+            except Exception:
+                em_request = False
+                eid_sessao = None
+            if em_request and (empresa_id is None or eid_sessao == eid):
+                docs_base = query_documentos_tenant()
+            else:
+                docs_base = Documento.query.filter(
+                    or_(Documento.empresa_id == eid, Documento.empresa_id.is_(None))
+                )
+            docs_boleto = docs_base.with_entities(
                 Documento.caminho_arquivo, Documento.data_vencimento
             ).filter(Documento.caminho_arquivo.in_(pendentes_sem_dv_direto)).all()
             venc_por_caminho = {
@@ -5032,7 +5045,10 @@ def _contar_cobrancas_pendentes_visiveis():
             }
             for caminho in pendentes_sem_dv_direto:
                 dv = venc_por_caminho.get(caminho)
-                if dv is not None and dv < hoje:
+                if dv is None:
+                    continue
+                conta_doc = dv == hoje if quando == 'hoje' else dv < hoje
+                if conta_doc:
                     total += 1
 
         return total
@@ -5977,6 +5993,57 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
             db.session.rollback()
             app.logger.error(
                 'Migração limpa_vencimento_prazo_nao_boleto falhou: %s', e_limpa
+            )
+        # Uma vez, depois da limpeza: PIX, cheque e dinheiro pendentes
+        # com prazo e sem vencimento recebem data_venda + prazo_dias.
+        # Roda após a limpeza para repor o que ela acabou de esvaziar
+        # nos pedidos ainda em aberto. Não repete nas próximas subidas.
+        try:
+            db.session.execute(text(
+                "CREATE TABLE IF NOT EXISTS schema_meta (chave VARCHAR(120) PRIMARY KEY)"
+            ))
+            db.session.commit()
+            _chave_backfill = 'backfill_vencimento_prazo_pix_cheque_dinheiro_v1'
+            ja_preencheu = db.session.execute(
+                text("SELECT 1 FROM schema_meta WHERE chave = :chave"),
+                {'chave': _chave_backfill},
+            ).first()
+            if not ja_preencheu:
+                uri_backfill = app.config.get('SQLALCHEMY_DATABASE_URI', '') or ''
+                if uri_backfill.startswith('sqlite'):
+                    _sql_backfill = (
+                        "UPDATE vendas SET data_vencimento = date(data_venda, '+' || prazo_dias || ' days') "
+                        "WHERE data_vencimento IS NULL "
+                        "AND prazo_dias > 0 AND data_venda IS NOT NULL "
+                        "AND upper(coalesce(situacao, '')) IN ('PENDENTE', 'PARCIAL') "
+                        "AND upper(coalesce(tipo_operacao, 'VENDA')) != 'PERDA' "
+                        "AND upper(trim(coalesce(forma_pagamento, ''))) IN ('PIX', 'CHEQUE', 'DINHEIRO')"
+                    )
+                else:
+                    _sql_backfill = (
+                        "UPDATE vendas SET data_vencimento = CAST(data_venda + (prazo_dias * INTERVAL '1 day') AS date) "
+                        "WHERE data_vencimento IS NULL "
+                        "AND prazo_dias > 0 AND data_venda IS NOT NULL "
+                        "AND upper(coalesce(situacao, '')) IN ('PENDENTE', 'PARCIAL') "
+                        "AND upper(coalesce(tipo_operacao, 'VENDA')) != 'PERDA' "
+                        "AND upper(trim(coalesce(forma_pagamento, ''))) IN ('PIX', 'CHEQUE', 'DINHEIRO')"
+                    )
+                resultado_backfill = db.session.execute(text(_sql_backfill))
+                db.session.execute(
+                    text("INSERT INTO schema_meta (chave) VALUES (:chave)"),
+                    {'chave': _chave_backfill},
+                )
+                db.session.commit()
+                app.logger.info(
+                    'Migração: %s venda(s) PIX/cheque/dinheiro receberam '
+                    'data_vencimento a partir do prazo.',
+                    getattr(resultado_backfill, 'rowcount', 0),
+                )
+        except Exception as e_backfill:
+            db.session.rollback()
+            app.logger.error(
+                'Migração backfill_vencimento_prazo_pix_cheque_dinheiro falhou: %s',
+                e_backfill,
             )
         # Verificar se caminho_pdf ainda existe (não foi dropado em migração anterior)
         uri = app.config.get("SQLALCHEMY_DATABASE_URI", "")
