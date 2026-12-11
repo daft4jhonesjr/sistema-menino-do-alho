@@ -1066,6 +1066,26 @@
 </div>
 
 <div class="mb-4 flex flex-wrap items-center gap-3">
+    {% set cliente_busca_id = cliente_filtro_id or request.args.get('cliente_id') %}
+    {% set cliente_busca_nome = cliente_filtro_nome or request.args.get('cliente_nome') or (cliente_filtro.nome_cliente if cliente_filtro else '') %}
+    <div id="busca-cliente-vendas" class="relative flex flex-wrap items-center gap-2 w-full sm:w-auto">
+        <div class="relative min-w-[14rem] flex-1 sm:flex-none sm:w-64">
+            <input type="text" id="busca-cliente-input" autocomplete="off" placeholder="Buscar cliente..." value="{{ cliente_busca_nome }}"
+                   class="w-full px-3 py-2 rounded-lg text-sm border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
+            <input type="hidden" id="busca-cliente-id" value="{{ cliente_busca_id or '' }}">
+            <div id="busca-cliente-lista" class="hidden absolute left-0 right-0 top-full mt-1 z-[9999] max-h-60 overflow-y-auto rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-2xl"></div>
+        </div>
+        <button type="button" id="busca-cliente-btn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold bg-emerald-700 text-white hover:bg-emerald-800 transition">
+            <i data-lucide="search" class="w-4 h-4"></i>
+            Buscar
+        </button>
+        {% if cliente_busca_id %}
+        <button type="button" id="busca-cliente-limpar" class="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-sm font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition" title="Remover filtro de cliente">
+            <i data-lucide="x" class="w-4 h-4"></i>
+            Limpar
+        </button>
+        {% endif %}
+    </div>
     {% set url_params = {} %}
     {% if tipo_filtro and tipo_filtro != 'GERAL' %}
         {% set _ = url_params.update({'tipo': tipo_filtro}) %}
@@ -1135,6 +1155,145 @@
     </button>
     {% endif %}
 </div>
+
+<script>
+(function() {
+    var input = document.getElementById('busca-cliente-input');
+    var hidden = document.getElementById('busca-cliente-id');
+    var lista = document.getElementById('busca-cliente-lista');
+    var btn = document.getElementById('busca-cliente-btn');
+    var limpar = document.getElementById('busca-cliente-limpar');
+    if (!input || !hidden || !lista || !btn) return;
+
+    var timer = null;
+    var ctrl = null;
+    var urlBusca = {{ url_for('vendas.buscar_clientes_vendas')|tojson }};
+
+    function fecharLista() {
+        lista.classList.add('hidden');
+        lista.innerHTML = '';
+    }
+
+    function escolher(id, nome) {
+        hidden.value = String(id);
+        input.value = nome || '';
+        fecharLista();
+    }
+
+    function render(clientes) {
+        lista.innerHTML = '';
+        if (!clientes.length) {
+            var vazio = document.createElement('div');
+            vazio.className = 'px-3 py-2 text-sm text-gray-500 dark:text-gray-400 bg-white dark:bg-gray-800';
+            vazio.textContent = 'Nenhum cliente encontrado';
+            lista.appendChild(vazio);
+            lista.classList.remove('hidden');
+            return;
+        }
+        clientes.forEach(function(c) {
+            var item = document.createElement('button');
+            item.type = 'button';
+            item.className = 'w-full text-left px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 hover:bg-emerald-50 dark:hover:bg-emerald-900/40 border-b border-gray-100 dark:border-gray-700 last:border-b-0';
+            var nome = document.createElement('span');
+            nome.className = 'block font-medium';
+            nome.textContent = c.nome || '';
+            item.appendChild(nome);
+            if (c.razao && c.razao !== c.nome) {
+                var razao = document.createElement('span');
+                razao.className = 'block text-xs text-gray-500 dark:text-gray-400';
+                razao.textContent = c.razao;
+                item.appendChild(razao);
+            }
+            function aoEscolher(ev) {
+                ev.preventDefault();
+                escolher(c.id, c.nome || '');
+            }
+            item.addEventListener('mousedown', aoEscolher);
+            item.addEventListener('touchstart', aoEscolher, { passive: false });
+            lista.appendChild(item);
+        });
+        lista.classList.remove('hidden');
+    }
+
+    function consultar() {
+        var q = (input.value || '').trim();
+        if (q.length < 1) {
+            fecharLista();
+            return;
+        }
+        if (ctrl) ctrl.abort();
+        ctrl = new AbortController();
+        var pedido = q;
+        fetch(urlBusca + '?q=' + encodeURIComponent(pedido), {
+            signal: ctrl.signal,
+            headers: { 'Accept': 'application/json' },
+            credentials: 'same-origin'
+        }).then(function(r) {
+            if (!r.ok) throw new Error('busca');
+            return r.json();
+        }).then(function(data) {
+            if ((input.value || '').trim() !== pedido) return;
+            render((data && data.clientes) || []);
+        }).catch(function(err) {
+            if (err && err.name === 'AbortError') return;
+            fecharLista();
+        });
+    }
+
+    input.addEventListener('input', function() {
+        hidden.value = '';
+        clearTimeout(timer);
+        timer = setTimeout(consultar, 200);
+    });
+
+    input.addEventListener('keydown', function(ev) {
+        if (ev.key === 'Enter') {
+            ev.preventDefault();
+            buscar();
+        } else if (ev.key === 'Escape') {
+            fecharLista();
+        }
+    });
+
+    input.addEventListener('blur', function() {
+        setTimeout(function() {
+            if (!lista.contains(document.activeElement)) fecharLista();
+        }, 180);
+    });
+
+    function montarUrl(comCliente) {
+        var params = new URLSearchParams(window.location.search);
+        params.delete('page');
+        params.delete('ajax');
+        params.delete('cliente_id');
+        params.delete('cliente_nome');
+        if (comCliente) {
+            params.set('cliente_id', hidden.value);
+            var nome = (input.value || '').trim();
+            if (nome) params.set('cliente_nome', nome);
+        }
+        var qs = params.toString();
+        return window.location.pathname + (qs ? ('?' + qs) : '');
+    }
+
+    function ir(url) {
+        if (typeof window.mostrarCarregamentoAcao === 'function') window.mostrarCarregamentoAcao(0);
+        window.location.href = url;
+    }
+
+    function buscar() {
+        if (!hidden.value) return;
+        ir(montarUrl(true));
+    }
+
+    btn.addEventListener('click', buscar);
+    if (limpar) {
+        limpar.addEventListener('click', function() {
+            ir(montarUrl(false));
+        });
+    }
+})();
+</script>
 
 <div class="relative">
     <!-- Barra de ação em massa (exclusão): fixa no topo ao rolar -->
@@ -2503,6 +2662,7 @@ function loadingBotaoEditarVenda(formElement) {
             if (!valor) return;
             var upper = valor.toUpperCase();
             if (chave === 'tipo' && upper === 'GERAL') return;
+            if (chave === 'cliente_id' || chave === 'cliente_nome') return;
             if ((chave === 'forma_pagto' || chave === 'filtro_empresa' || chave === 'filtro_situacao' || chave === 'filtro_forma_pagamento') && upper === 'TODAS') return;
             if (chave === 'ordem_data' && valor.toLowerCase() === 'decrescente') return;
             url[chave] = valor;
@@ -5793,6 +5953,9 @@ window.reaplicarOrdenacaoVendas = reaplicarOrdenacaoVendas;
     }
 
     function _aindaHaPaginas() {
+        try {
+            if ((new URLSearchParams(window.location.search).get('cliente_id') || '').trim()) return false;
+        } catch (e) { /* URL indisponível */ }
         return !window._vendasTodosCarregados && !!document.getElementById('btn-carregar-tudo');
     }
 

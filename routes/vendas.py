@@ -2,6 +2,7 @@
 
 Rotas extraídas do legado ``app.py`` (Fase 3 da refatoração):
     * GET  /vendas                                  listar_vendas
+    * GET  /api/clientes/buscar                     buscar_clientes_vendas
     * POST /vendas/exportar_relatorio               exportar_relatorio_vendas
     * GET  /logistica                               logistica
     * POST /logistica/toggle/<venda_id>             toggle_entrega
@@ -1429,14 +1430,54 @@ def _resolver_tipo_filtro_vendas():
     return tipo_filtro
 
 
+@vendas_bp.route('/api/clientes/buscar', methods=['GET'])
+def buscar_clientes_vendas():
+    """Autocomplete de clientes da empresa logada para o filtro de /vendas.
+
+    ``?q=`` casa com nome ou razão social (ILIKE, até 20, ordem alfabética).
+    """
+    q = (request.args.get('q') or '').strip()
+    if len(q) < 1:
+        return jsonify({'clientes': []})
+    if len(q) > 80:
+        q = q[:80]
+    termo = q.replace('\\', '').replace('%', '').replace('_', '')
+    if not termo:
+        return jsonify({'clientes': []})
+    like = f'%{termo}%'
+    rows = (
+        query_tenant(Cliente)
+        .filter(or_(
+            Cliente.nome_cliente.ilike(like),
+            Cliente.razao_social.ilike(like),
+        ))
+        .order_by(Cliente.nome_cliente.asc(), Cliente.id.asc())
+        .limit(20)
+        .all()
+    )
+    return jsonify({
+        'clientes': [
+            {
+                'id': c.id,
+                'nome': c.nome_cliente or '',
+                'razao': (c.razao_social or '').strip(),
+            }
+            for c in rows
+        ]
+    })
+
+
 @vendas_bp.route('/vendas')
 def listar_vendas():
     """
     Lista vendas do ano ativo com filtros e agrupamento por pedido.
 
-    Query params: produto_id, cliente_id, tipo (GERAL ou nome de TipoProduto;
-    ``filtro=bacalhau`` permanece aceito), ordenar_por, ordem_data,
-    filtro_vencidos, forma_pagto.
+    Query params: produto_id, cliente_id, cliente_nome (só exibição),
+    tipo (GERAL ou nome de TipoProduto; ``filtro=bacalhau`` permanece
+    aceito), ordenar_por, ordem_data, filtro_vencidos, forma_pagto.
+
+    Com ``cliente_id``, a primeira resposta traz todos os pedidos desse
+    cliente no ano ativo (sem o corte de 40 e sem o teto da listagem geral).
     """
     produto_id = request.args.get('produto_id', type=int)
     cliente_id = request.args.get('cliente_id', type=int)
@@ -1477,7 +1518,8 @@ def listar_vendas():
 
     # ------------------------------------------------------------------
     # TOTALIZADORES (rodapé): universo COMPLETO dos filtros, sem LIMIT.
-    # A listagem abaixo continua limitada para não explodir memória/HTML.
+    # A listagem geral continua limitada. Com cliente_id, a listagem
+    # abaixo traz o ano inteiro desse cliente.
     # Regra de "Total a Receber": saldo (face - valor_pago) em linhas
     # PENDENTE/PARCIAL, excluindo PERDA, já restrito ao tipo_filtro ativo.
     # ------------------------------------------------------------------
@@ -1526,25 +1568,26 @@ def listar_vendas():
     #   folga, em vez do 1000 anterior que era largura morta.
     # * usuários que paginam para o fundo ganham elasticidade via
     #   `?page=N` — somamos N*per_page*3 ao teto, com cap em 2000.
-    # * filtros estreitos (cliente_id ou produto_id) também recebem
-    #   teto menor: a probabilidade do conjunto resultante ser
-    #   pequeno é alta.
+    # * filtro por produto_id recebe teto menor: o conjunto costuma ser pequeno.
+    # * cliente_id NÃO leva LIMIT: a tela pede todos os pedidos daquele
+    #   cliente no ano, para editar sem "Carregar todos os dados".
     # Este LIMIT vale APENAS para a listagem/render — NÃO para totais.
     _page_param = max(1, request.args.get('page', 1, type=int) or 1)
     _per_page_default = 40
-    _limite_base = 400 if not (cliente_id or produto_id) else 600
+    _limite_base = 400 if not produto_id else 600
     _limite_dinamico = min(2000, max(_limite_base, _page_param * _per_page_default * 3))
     subq_ids_select = (
         subq_ids
         .order_by(desc(Venda.data_venda), desc(Venda.id))
-        .limit(_limite_dinamico)
         .with_entities(Venda.id)
     )
+    if not cliente_id:
+        subq_ids_select = subq_ids_select.limit(_limite_dinamico)
 
-    query = query_tenant(Venda).options(
-        joinedload(Venda.cliente),
-        joinedload(Venda.produto),
-    ).filter(Venda.id.in_(subq_ids_select))
+    opcoes_carga = [joinedload(Venda.cliente), joinedload(Venda.produto)]
+    if cliente_id:
+        opcoes_carga.append(selectinload(Venda.documentos))
+    query = query_tenant(Venda).options(*opcoes_carga).filter(Venda.id.in_(subq_ids_select))
     if forma_pagto != 'TODAS':
         query = query.filter(func.upper(func.coalesce(Venda.forma_pagamento, '')) == forma_pagto)
 
@@ -1982,10 +2025,15 @@ def listar_vendas():
     # ``total_geral_a_receber`` já foi calculado acima via SQL sobre o
     # universo filtrado completo (sem LIMIT da listagem).
 
-    page = request.args.get('page', 1, type=int)
+    page = request.args.get('page', 1, type=int) or 1
     per_page = 40
 
     total_pedidos = len(pedidos_agrupados)
+    if cliente_id:
+        # Um cliente no ano cabe na primeira resposta. Sem página 2,
+        # o botão "Carregar todos os dados" não aparece.
+        page = 1
+        per_page = max(total_pedidos, 1)
     total_pages = ceil(total_pedidos / per_page) if total_pedidos > 0 else 1
 
     if page < 1:
@@ -2484,6 +2532,8 @@ def listar_vendas():
         pagination=pagination,
         produto_filtro=produto_filtro,
         cliente_filtro=cliente_filtro,
+        cliente_filtro_id=cliente_filtro.id if cliente_filtro else None,
+        cliente_filtro_nome=cliente_filtro.nome_cliente if cliente_filtro else '',
         clientes=clientes,
         produtos=produtos,
         todos_clientes=todos_clientes,
