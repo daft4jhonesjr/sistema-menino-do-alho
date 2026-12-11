@@ -1143,7 +1143,7 @@
         </button>
     </div>
     {% if filtro_vencidos %}
-    <button type="button" id="btn-copiar-nfs" class="px-3 py-1.5 rounded-md text-sm font-semibold bg-slate-700 text-white hover:bg-slate-600 dark:bg-slate-600 dark:hover:bg-slate-500 transition-colors inline-flex items-center gap-1.5" title="Copiar todas as NFs da tabela atual">
+    <button type="button" id="btn-copiar-nfs" class="px-3 py-1.5 rounded-md text-sm font-semibold bg-slate-700 text-white hover:bg-slate-600 dark:bg-slate-600 dark:hover:bg-slate-500 transition-colors inline-flex items-center gap-1.5" title="Copiar NF, cliente e valor dos pedidos da tabela. Se houver seleção, copia só os marcados.">
         <i data-lucide="copy" class="w-4 h-4"></i>
         <span class="btn-copiar-nfs-label">Copiar NFs</span>
     </button>
@@ -8942,7 +8942,9 @@ document.addEventListener('click', function(ev) {
     });
 })();
 
-// Copiar em lote todas as NFs exibidas na tabela atual de vendas.
+// Copiar resumo dos pedidos da tabela: NF, cliente e valor, com soma.
+// Marcados: só os checkboxes. Sem marcação: pedidos visíveis (filtro de empresa incluso).
+// A mesma NF em pedidos diferentes (transferência) entra em linhas separadas.
 (function() {
     var btn = document.getElementById('btn-copiar-nfs');
     if (!btn) return;
@@ -8952,41 +8954,115 @@ document.addEventListener('click', function(ev) {
     var textoOriginal = label ? label.textContent : 'Copiar NFs';
     var feedbackTimer = null;
 
-    function indiceColunaNf(tabela) {
+    function indiceColuna(tabela, nome) {
         var ths = tabela.querySelectorAll('thead th');
+        var alvo = String(nome || '').toUpperCase();
         for (var i = 0; i < ths.length; i++) {
             var txt = (ths[i].textContent || '').replace(/\s+/g, ' ').trim().toUpperCase();
-            if (txt === 'NF' || txt.indexOf('NF') === 0) return i;
+            if (txt === alvo || txt.indexOf(alvo) === 0) return i;
         }
         return -1;
     }
 
-    function coletarNfs() {
+    function linhaVisivel(tr) {
+        return !tr.classList.contains('filtro-empresa-oculto');
+    }
+
+    function nfValida(texto) {
+        var limpo = String(texto || '').replace(/\s+/g, '').trim();
+        if (!limpo || limpo === '-' || limpo.toUpperCase() === 'NONE' || limpo.toUpperCase() === 'N/A') {
+            return '';
+        }
+        return limpo;
+    }
+
+    function lerNf(tr, idxNf) {
+        var peloAtributo = nfValida(tr.getAttribute('data-nf'));
+        if (peloAtributo) return peloAtributo;
+        var texto = '';
+        if (idxNf >= 0 && tr.children[idxNf]) {
+            var span = tr.children[idxNf].querySelector('span[title*="copiar a NF"]');
+            texto = span ? span.textContent : tr.children[idxNf].textContent;
+        } else {
+            var fallback = tr.querySelector('span[title*="copiar a NF"]');
+            texto = fallback ? fallback.textContent : '';
+        }
+        return nfValida(texto);
+    }
+
+    function lerCliente(tr) {
+        var attr = String(tr.getAttribute('data-cliente') || '').replace(/\s+/g, ' ').trim();
+        if (attr) return attr;
+        var botao = tr.querySelector('button[onclick*="abrirDetalhesClienteAno"]');
+        if (botao) return String(botao.textContent || '').replace(/\s+/g, ' ').trim();
+        return '';
+    }
+
+    function lerValor(tr, idxValor) {
+        var attr = tr.getAttribute('data-total');
+        if (attr != null && String(attr).trim() !== '') {
+            var direto = parseFloat(String(attr).trim().replace(',', '.'));
+            if (!isNaN(direto)) return direto;
+        }
+        if (idxValor < 0 || !tr.children[idxValor]) return 0;
+        var bruto = String(tr.children[idxValor].textContent || '');
+        var match = bruto.match(/-?\s*R\$\s*[\d.]+,\d{2}/);
+        if (!match) return 0;
+        var numero = match[0].replace(/[^\d,.-]/g, '').replace(/\./g, '').replace(',', '.');
+        var valor = parseFloat(numero);
+        return isNaN(valor) ? 0 : valor;
+    }
+
+    function formatarBRL(valor) {
+        var n = Number(valor);
+        if (!isFinite(n)) n = 0;
+        return n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+            .replace(/\u00a0/g, ' ')
+            .replace(/\u202f/g, ' ');
+    }
+
+    function linhasConsideradas(tabela) {
+        var todas = Array.prototype.filter.call(
+            tabela.querySelectorAll('tbody tr.pedido-resumo'),
+            linhaVisivel
+        );
+        var marcadas = todas.filter(function(tr) {
+            var check = tr.querySelector('.bulk-row-check');
+            return check && check.checked;
+        });
+        return marcadas.length ? marcadas : todas;
+    }
+
+    function coletarPedidos() {
         var tabela = document.getElementById('tabela-vendas');
         if (!tabela) return [];
 
-        var idxNf = indiceColunaNf(tabela);
-        var nfs = [];
-        var vistos = {};
-        var linhas = tabela.querySelectorAll('tbody tr.pedido-resumo');
+        var idxNf = indiceColuna(tabela, 'NF');
+        var idxValor = indiceColuna(tabela, 'VALOR TOTAL');
+        var pedidos = [];
 
-        linhas.forEach(function(tr) {
-            var texto = '';
-            if (idxNf >= 0) {
-                var celula = tr.children[idxNf];
-                texto = celula ? (celula.textContent || '').trim() : '';
-            } else {
-                var span = tr.querySelector('span[title*="copiar a NF"]');
-                texto = span ? (span.textContent || '').trim() : '';
-            }
-            if (!texto || texto === '-' || texto === 'None' || texto.toUpperCase() === 'N/A') return;
-            // Mantém só dígitos/letras típicos de NF; ignora lixo visual.
-            var limpo = texto.replace(/\s+/g, '').trim();
-            if (!limpo || vistos[limpo]) return;
-            vistos[limpo] = true;
-            nfs.push(limpo);
+        linhasConsideradas(tabela).forEach(function(tr) {
+            var nf = lerNf(tr, idxNf);
+            if (!nf) return;
+            pedidos.push({
+                nf: nf,
+                cliente: lerCliente(tr),
+                valor: lerValor(tr, idxValor)
+            });
         });
-        return nfs;
+        return pedidos;
+    }
+
+    function montarTexto(pedidos) {
+        var linhas = [];
+        var soma = 0;
+        pedidos.forEach(function(pedido) {
+            var valor = Number(pedido.valor) || 0;
+            soma += valor;
+            linhas.push(pedido.nf + ' ' + pedido.cliente + ' ' + formatarBRL(valor));
+        });
+        soma = Math.round(soma * 100) / 100;
+        return linhas.join('\n') + '\n\nSoma total:\n' + formatarBRL(soma);
     }
 
     function restaurarBotao() {
@@ -8999,8 +9075,8 @@ document.addEventListener('click', function(ev) {
     }
 
     btn.addEventListener('click', function() {
-        var nfs = coletarNfs();
-        if (!nfs.length) {
+        var pedidos = coletarPedidos();
+        if (!pedidos.length) {
             if (label) label.textContent = 'Nenhuma NF';
             btn.className = 'px-3 py-1.5 rounded-md text-sm font-semibold bg-amber-600 text-white transition-colors inline-flex items-center gap-1.5';
             clearTimeout(feedbackTimer);
@@ -9008,7 +9084,7 @@ document.addEventListener('click', function(ev) {
             return;
         }
 
-        var texto = nfs.join(', ');
+        var texto = montarTexto(pedidos);
         var aplicarSucesso = function() {
             if (label) label.textContent = 'NFs Copiadas!';
             btn.className = 'px-3 py-1.5 rounded-md text-sm font-semibold bg-emerald-600 text-white transition-colors inline-flex items-center gap-1.5';
