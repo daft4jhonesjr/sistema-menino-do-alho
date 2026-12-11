@@ -2376,6 +2376,68 @@ function loadingBotaoEditarVenda(formElement) {
         }
     });
 
+    // Ordenação de coluna e filtros de tela não vão na URL. O redirect
+    // preserva a query atual via _next; isto guarda o que só existe no DOM.
+    function _capturarListagemVendas() {
+        var ordenacao = null;
+        var sort = window._vendasSortState;
+        if (sort && sort.col != null && sort.col !== '') {
+            var col = parseInt(sort.col, 10);
+            if (!isNaN(col)) {
+                var tipo = sort.tipo === 'numero' || sort.tipo === 'texto'
+                    ? sort.tipo
+                    : ({ 3: 'numero', 8: 'numero', 10: 'numero' }[col] || 'texto');
+                ordenacao = {
+                    col: col,
+                    dir: sort.dir === 'desc' ? 'desc' : 'asc',
+                    tipo: tipo
+                };
+            }
+        }
+
+        var filtros = {};
+        var selectEmpresa = document.getElementById('filtro-empresa');
+        if (selectEmpresa) {
+            var emp = (selectEmpresa.value || '').trim();
+            if (emp && emp.toUpperCase() !== 'TODAS') filtros.empresa = emp;
+        }
+
+        var buscas = {};
+        document.querySelectorAll('[data-busca-listagem]').forEach(function(campo) {
+            if (!campo.id) return;
+            var valorBusca = (campo.value || '').trim();
+            if (valorBusca) buscas[campo.id] = valorBusca;
+        });
+        if (Object.keys(buscas).length) filtros.busca = buscas;
+
+        var params = new URLSearchParams(window.location.search);
+        var chavesUrl = [
+            'produto_id', 'cliente_id', 'tipo', 'filtro', 'filtro_vencidos',
+            'forma_pagto', 'ordem_data', 'ordenar_por', 'sort',
+            'filtro_empresa', 'filtro_situacao', 'filtro_forma_pagamento',
+            'filtro_mes', 'q', 'busca'
+        ];
+        var url = {};
+        chavesUrl.forEach(function(chave) {
+            if (!params.has(chave)) return;
+            var valor = (params.get(chave) || '').trim();
+            if (!valor) return;
+            var upper = valor.toUpperCase();
+            if (chave === 'tipo' && upper === 'GERAL') return;
+            if ((chave === 'forma_pagto' || chave === 'filtro_empresa' || chave === 'filtro_situacao' || chave === 'filtro_forma_pagamento') && upper === 'TODAS') return;
+            if (chave === 'ordem_data' && valor.toLowerCase() === 'decrescente') return;
+            url[chave] = valor;
+        });
+        if (Object.keys(url).length) filtros.url = url;
+
+        var temFiltro = !!(filtros.empresa || filtros.busca || filtros.url);
+        return {
+            ordenacao: ordenacao,
+            filtros: temFiltro ? filtros : null,
+            carregarTudo: !!(ordenacao || temFiltro)
+        };
+    }
+
     // ─── Persistência de estado: salva posição + URL antes do reload ───
     function _salvarEstadoEdicao(form) {
         try {
@@ -2392,10 +2454,14 @@ function loadingBotaoEditarVenda(formElement) {
             inputNext.value = window.location.pathname + window.location.search;
 
             if (pedidoId) {
+                var listagem = _capturarListagemVendas();
                 sessionStorage.setItem('pedido_editado_id', pedidoId);
                 sessionStorage.setItem('_vendas_estado_edicao', JSON.stringify({
                     pedidoId: pedidoId,
                     allLoaded: !!window._vendasTodosCarregados,
+                    ordenacao: listagem.ordenacao,
+                    filtros: listagem.filtros,
+                    carregarTudo: listagem.carregarTudo,
                     ts: Date.now()
                 }));
             }
@@ -4720,7 +4786,8 @@ document.addEventListener('DOMContentLoaded', function() {
     var cargaTotalEmCurso = false;
 
     // Mesma ação do botão "Carregar todos os dados". Usada pelo clique e
-    // pela restauração pós-edição quando o pedido não está nos 40 iniciais.
+    // pela restauração pós-edição quando o pedido não está nos 40 iniciais
+    // ou quando há ordenação/filtro de tela para reaplicar no conjunto inteiro.
     // Se uma página já estiver em voo (scroll infinito), espera ela terminar
     // antes de encadear — senão carregarMaisVendas() resolve vazio e o
     // loop de "sem progresso" aborta à toa.
@@ -4828,7 +4895,8 @@ document.addEventListener('DOMContentLoaded', function() {
    a página. Opera sobre o estado ATUAL do DOM — funciona igual com a
    página inicial (paginação) ou depois de "Carregar todos os dados",
    já que sempre lê `#vendas-tbody` no momento do clique. */
-var _vendasSortState = { col: null, dir: 'asc' };
+var _vendasSortState = { col: null, dir: 'asc', tipo: 'texto' };
+window._vendasSortState = _vendasSortState;
 
 function _parseMoedaOrdenacaoVendas(texto) {
     var m = String(texto || '').match(/-?[\d.]*\d,\d{2}/);
@@ -4900,6 +4968,7 @@ function ordenarVendasTabela(colIndex, tipo) {
         _vendasSortState.col = colIndex;
         _vendasSortState.dir = 'asc';
     }
+    _vendasSortState.tipo = tipo === 'numero' ? 'numero' : 'texto';
     var dir = _vendasSortState.dir;
     var fator = dir === 'asc' ? 1 : -1;
     var tipoNumerico = (tipo === 'numero');
@@ -4936,6 +5005,26 @@ function ordenarVendasTabela(colIndex, tipo) {
 
     _atualizarIndicadoresSortVendas(colIndex, dir);
 }
+
+// Restaura coluna e direção sem depender de um clique. ordenarVendasTabela
+// inverte a direção quando a coluna já é a ativa, então o estado é
+// posicionado no sentido oposto e a função existente faz a troca, o
+// reorder e os indicadores do cabeçalho.
+function reaplicarOrdenacaoVendas(colIndex, tipo, dir) {
+    var tbody = document.getElementById('vendas-tbody');
+    if (!tbody || typeof ordenarVendasTabela !== 'function') return false;
+    if (tbody.querySelectorAll('tr.pedido-resumo').length < 2) return false;
+    colIndex = parseInt(colIndex, 10);
+    if (isNaN(colIndex)) return false;
+    tipo = tipo === 'numero' ? 'numero' : 'texto';
+    dir = dir === 'desc' ? 'desc' : 'asc';
+    _vendasSortState.col = colIndex;
+    _vendasSortState.dir = dir === 'asc' ? 'desc' : 'asc';
+    _vendasSortState.tipo = tipo;
+    ordenarVendasTabela(colIndex, tipo);
+    return _vendasSortState.col === colIndex && _vendasSortState.dir === dir;
+}
+window.reaplicarOrdenacaoVendas = reaplicarOrdenacaoVendas;
 </script>
 {% endblock %}
 
@@ -5203,12 +5292,14 @@ function ordenarVendasTabela(colIndex, tipo) {
                 }
                 _liberarRestauracaoDoNavegador();
                 rolagemAgendada = false;
+                _concluirBusca();
                 ocultarOverlay = true;
                 return;
             }
             _destacarPedido(pedidoId);
             _prepararMargem(alvo);
             _rolarAte(alvo);
+            _concluirBusca();
             ocultarOverlay = true;
             window.setTimeout(function() {
                 if (token !== tokenRolagem) return;
@@ -5226,6 +5317,7 @@ function ordenarVendasTabela(colIndex, tipo) {
         } catch (e) {
             _liberarRestauracaoDoNavegador();
             rolagemAgendada = false;
+            _concluirBusca();
             ocultarOverlay = true;
         } finally {
             if (ocultarOverlay) _ocultarOverlayPedidoEditado();
@@ -5282,12 +5374,48 @@ function ordenarVendasTabela(colIndex, tipo) {
         if (!rolagemAgendada) _liberarRestauracaoDoNavegador();
     }
 
+    function _pedidoNoDom(pedidoId) {
+        if (!pedidoId) return false;
+        return !!(document.querySelector(_seletorPedido('tr.pedido-resumo', pedidoId))
+            || document.querySelector(_seletorPedido('#view-grade > ', pedidoId)));
+    }
+
+    function _filtrosExigemCarga(filtros) {
+        if (!filtros || typeof filtros !== 'object') return false;
+        if (filtros.empresa) return true;
+        if (filtros.busca && Object.keys(filtros.busca).length) return true;
+        if (filtros.url && Object.keys(filtros.url).length) return true;
+        return false;
+    }
+
+    function _normalizarEstado(bruto, pedidoId) {
+        var ordenacao = null;
+        if (bruto && bruto.ordenacao && bruto.ordenacao.col != null && bruto.ordenacao.col !== '') {
+            var col = parseInt(bruto.ordenacao.col, 10);
+            if (!isNaN(col)) {
+                ordenacao = {
+                    col: col,
+                    dir: bruto.ordenacao.dir === 'desc' ? 'desc' : 'asc',
+                    tipo: bruto.ordenacao.tipo === 'numero' ? 'numero' : 'texto'
+                };
+            }
+        }
+        var filtros = (bruto && bruto.filtros && typeof bruto.filtros === 'object') ? bruto.filtros : null;
+        return {
+            pedidoId: String(pedidoId),
+            ordenacao: ordenacao,
+            filtros: filtros,
+            carregarTudo: !!(bruto && bruto.carregarTudo) || !!ordenacao || _filtrosExigemCarga(filtros)
+        };
+    }
+
     function _lerEstado() {
         if (estadoDescartado) return null;
         if (estadoMemoria) return estadoMemoria;
         try {
             var raw = sessionStorage.getItem(CHAVE);
             var pedidoId = '';
+            var bruto = null;
             if (raw) {
                 var estado = JSON.parse(raw);
                 if (!estado || !estado.pedidoId) {
@@ -5298,6 +5426,7 @@ function ordenarVendasTabela(colIndex, tipo) {
                     return null;
                 } else {
                     pedidoId = String(estado.pedidoId);
+                    bruto = estado;
                 }
             }
             if (!pedidoId) {
@@ -5305,11 +5434,53 @@ function ordenarVendasTabela(colIndex, tipo) {
                 if (simples) pedidoId = String(simples);
             }
             if (!pedidoId) return null;
-            estadoMemoria = { pedidoId: pedidoId };
+            estadoMemoria = _normalizarEstado(bruto, pedidoId);
             return estadoMemoria;
         } catch (e) {
             return null;
         }
+    }
+
+    // Filtros da URL já voltam no redirect (_next). Aqui só o que é client-side:
+    // select de empresa e campos marcados com data-busca-listagem.
+    function _reaplicarFiltrosSalvos(filtros) {
+        if (!filtros) return;
+        if (filtros.empresa) {
+            var select = document.getElementById('filtro-empresa');
+            if (select && select.value !== filtros.empresa) select.value = filtros.empresa;
+            if (typeof window._filtrarPorEmpresa === 'function') window._filtrarPorEmpresa();
+            else if (select) select.dispatchEvent(new Event('change'));
+        }
+        if (filtros.busca) {
+            Object.keys(filtros.busca).forEach(function(id) {
+                var campo = document.getElementById(id);
+                if (!campo) return;
+                campo.value = filtros.busca[id];
+                campo.dispatchEvent(new Event('input', { bubbles: true }));
+                campo.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+        }
+    }
+
+    var listagemReaplicada = false;
+
+    // Uma vez só, com a tabela já completa. Repetir inverteria a direção
+    // porque ordenarVendasTabela alterna a coluna ativa.
+    function _reaplicarListagem(estado) {
+        if (listagemReaplicada || !estado) return;
+        listagemReaplicada = true;
+        try {
+            _reaplicarFiltrosSalvos(estado.filtros);
+        } catch (e) { /* filtro client-side indisponível */ }
+        try {
+            if (estado.ordenacao && typeof window.reaplicarOrdenacaoVendas === 'function') {
+                window.reaplicarOrdenacaoVendas(estado.ordenacao.col, estado.ordenacao.tipo, estado.ordenacao.dir);
+            }
+        } catch (e2) { /* ordenação indisponível */ }
+    }
+
+    function _aindaHaPaginas() {
+        return !window._vendasTodosCarregados && !!document.getElementById('btn-carregar-tudo');
     }
 
     // Aplica a borda laranja na linha e no card. A classe permanece até o
@@ -5351,30 +5522,12 @@ function ordenarVendasTabela(colIndex, tipo) {
 
             _mostrarOverlayPedidoEditado();
 
-            if (_destacarPedido(estado.pedidoId)) {
-                // Com a carga de "todos" ainda em curso, a borda já fica.
-                // A rolagem espera pararScroll(), senão o layout empurra o alvo.
-                if (_cargaTotalPendente() && !opcoes.forcarLimpeza) {
-                    manterOverlay = true;
-                    return;
-                }
-                _agendarRolagem(estado.pedidoId, !!opcoes.forcarLimpeza);
-                if (rolagemAgendada) {
-                    _concluirBusca();
-                    manterOverlay = true;
-                }
-                return;
-            }
-
-            if (opcoes.apenasSeEncontrado) {
-                manterOverlay = true;
-                return;
-            }
-
-            if (!opcoes.forcarLimpeza) {
-                var btn = document.getElementById('btn-carregar-tudo');
-                var podeCarregar = !!(btn && !window._vendasTodosCarregados && typeof window._vendasSolicitarCargaTotal === 'function');
-                if (podeCarregar && !window._vendasCargaTotalDisparada) {
+            // Com ordenação ou filtro salvos, os 40 iniciais não bastam:
+            // a reordenação precisa do conjunto inteiro antes do destaque.
+            var precisaTudo = !!estado.carregarTudo;
+            var cargaAinda = _aindaHaPaginas();
+            if (!opcoes.forcarLimpeza && cargaAinda && (precisaTudo || !_pedidoNoDom(estado.pedidoId))) {
+                if (!window._vendasCargaTotalDisparada && typeof window._vendasSolicitarCargaTotal === 'function') {
                     window._vendasCargaTotalDisparada = true;
                     try {
                         window._vendasSolicitarCargaTotal();
@@ -5382,18 +5535,36 @@ function ordenarVendasTabela(colIndex, tipo) {
                         window._vendasCargaTotalDisparada = false;
                         throw e;
                     }
-                    manterOverlay = true;
-                    return;
                 }
-                // Carga ainda em andamento — pararScroll() conclui se não achar.
-                if (podeCarregar || (window._vendasCargaTotalDisparada && !window._vendasTodosCarregados)) {
-                    manterOverlay = true;
-                    return;
-                }
+                manterOverlay = true;
+                return;
             }
 
-            // Todos os dados já estão na página (ou a carga falhou) e o pedido
-            // não existe — filtrado, excluído ou fora do resultado. Encerra.
+            if (opcoes.apenasSeEncontrado && !_pedidoNoDom(estado.pedidoId)) {
+                manterOverlay = true;
+                return;
+            }
+
+            // DOM completo (ou não há mais páginas). Ordena e filtra antes
+            // de procurar a linha, para o scroll cair na posição final.
+            _reaplicarListagem(estado);
+
+            if (_destacarPedido(estado.pedidoId)) {
+                if (_cargaTotalPendente() && !opcoes.forcarLimpeza) {
+                    manterOverlay = true;
+                    return;
+                }
+                _agendarRolagem(estado.pedidoId, !!opcoes.forcarLimpeza);
+                if (rolagemAgendada) {
+                    manterOverlay = true;
+                } else {
+                    _concluirBusca();
+                }
+                return;
+            }
+
+            // Pedido fora do resultado. A ordenação/filtro já ficaram no DOM;
+            // o sessionStorage sai para um F5 não reaplicar.
             _concluirBusca();
         } catch (e) {
             manterOverlay = false;
