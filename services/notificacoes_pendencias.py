@@ -91,12 +91,18 @@ def _query_vendas(empresa_id=None):
 
 
 def _contar_boletos(hoje, empresa_id=None) -> dict[str, int]:
-    """Conta vendas com boleto vencido ou vencendo hoje (PENDENTE/PARCIAL)."""
+    """Conta vendas com boleto vencido ou vencendo hoje (PENDENTE/PARCIAL).
+
+    Só entra cobrança de boleto (forma BOLETO ou arquivo vinculado).
+    Cheque e PIX com prazo, ou com data digitada à mão, ficam de fora.
+    """
     from models import Venda
+    from services.vencimento_boleto import filtro_sql_cobranca_boleto
 
     base = _query_vendas(empresa_id).filter(
         Venda.situacao.in_(['PENDENTE', 'PARCIAL']),
         Venda.data_vencimento.isnot(None),
+        filtro_sql_cobranca_boleto(Venda),
     )
     vencidos = int(base.filter(Venda.data_vencimento < hoje).count() or 0)
     hoje_count = int(base.filter(Venda.data_vencimento == hoje).count() or 0)

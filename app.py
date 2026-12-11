@@ -4890,6 +4890,8 @@ def _contar_cobrancas_pendentes_visiveis():
       segue a mesma regra (não exclui Bacalhau nem outro tipo).
     - A listagem resolve ``data_vencimento`` via Documento (caminho_boleto)
       quando a venda não tem a data; o caminho admin antigo ignorava isso.
+    - Só conta cobrança de boleto (forma BOLETO ou arquivo vinculado).
+      Cheque e PIX com prazo, mesmo com data gravada, não entram.
     - A situacao efetiva é a do **pedido agregado**, não a de cada linha.
 
     Performance (P0 — laudo de crash intermitente em páginas não relacionadas,
@@ -4959,6 +4961,15 @@ def _contar_cobrancas_pendentes_visiveis():
                 func.sum(nao_pago_financeira).label('qtd_nao_pago'),
                 func.min(Venda.data_vencimento).label('dv_direto'),
                 func.min(Venda.caminho_boleto).label('caminho_repr'),
+                func.max(
+                    case(
+                        (
+                            func.upper(func.coalesce(Venda.forma_pagamento, '')).like('%BOLETO%'),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ).label('tem_forma_boleto'),
             )
             .select_from(Venda)
             .join(Cliente, Venda.cliente_id == Cliente.id)
@@ -4998,10 +5009,14 @@ def _contar_cobrancas_pendentes_visiveis():
             if situacao_pedido not in ('PENDENTE', 'PARCIAL'):
                 continue
 
+            tem_boleto = bool(g.tem_forma_boleto) or bool(
+                str(g.caminho_repr or '').strip()
+            )
             if g.dv_direto is not None:
-                if g.dv_direto < hoje:
+                # Cheque/PIX com data gravada (prazo ou digitação) não contam.
+                if tem_boleto and g.dv_direto < hoje:
                     total += 1
-            elif g.caminho_repr:
+            elif g.caminho_repr and str(g.caminho_repr).strip():
                 pendentes_sem_dv_direto.append(g.caminho_repr)
 
         # Fallback em lote (uma única query) para pedidos sem data_vencimento
@@ -5914,6 +5929,55 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
             db.session.commit()
         except Exception:
             db.session.rollback()
+        # Uma vez: tira data_vencimento que a edição em massa calculou
+        # a partir do prazo em cheque/PIX/dinheiro (sem boleto vinculado).
+        # Data digitada depois desta limpeza permanece.
+        try:
+            db.session.execute(text(
+                "CREATE TABLE IF NOT EXISTS schema_meta (chave VARCHAR(120) PRIMARY KEY)"
+            ))
+            db.session.commit()
+            _chave_limpa = 'limpa_vencimento_prazo_nao_boleto_v1'
+            ja_limpou = db.session.execute(
+                text("SELECT 1 FROM schema_meta WHERE chave = :chave"),
+                {'chave': _chave_limpa},
+            ).first()
+            if not ja_limpou:
+                uri_limpa = app.config.get('SQLALCHEMY_DATABASE_URI', '') or ''
+                if uri_limpa.startswith('sqlite'):
+                    _sql_limpa = (
+                        "UPDATE vendas SET data_vencimento = NULL "
+                        "WHERE data_vencimento IS NOT NULL "
+                        "AND prazo_dias IS NOT NULL AND data_venda IS NOT NULL "
+                        "AND (caminho_boleto IS NULL OR trim(caminho_boleto) = '') "
+                        "AND upper(coalesce(forma_pagamento, '')) NOT LIKE '%BOLETO%' "
+                        "AND date(data_vencimento) = date(data_venda, '+' || prazo_dias || ' days')"
+                    )
+                else:
+                    _sql_limpa = (
+                        "UPDATE vendas SET data_vencimento = NULL "
+                        "WHERE data_vencimento IS NOT NULL "
+                        "AND prazo_dias IS NOT NULL AND data_venda IS NOT NULL "
+                        "AND (caminho_boleto IS NULL OR trim(caminho_boleto) = '') "
+                        "AND upper(coalesce(forma_pagamento, '')) NOT LIKE '%BOLETO%' "
+                        "AND data_vencimento = CAST(data_venda + (prazo_dias * INTERVAL '1 day') AS date)"
+                    )
+                resultado_limpa = db.session.execute(text(_sql_limpa))
+                db.session.execute(
+                    text("INSERT INTO schema_meta (chave) VALUES (:chave)"),
+                    {'chave': _chave_limpa},
+                )
+                db.session.commit()
+                app.logger.info(
+                    'Migração: %s venda(s) sem boleto tiveram data_vencimento '
+                    'derivada do prazo removida.',
+                    getattr(resultado_limpa, 'rowcount', 0),
+                )
+        except Exception as e_limpa:
+            db.session.rollback()
+            app.logger.error(
+                'Migração limpa_vencimento_prazo_nao_boleto falhou: %s', e_limpa
+            )
         # Verificar se caminho_pdf ainda existe (não foi dropado em migração anterior)
         uri = app.config.get("SQLALCHEMY_DATABASE_URI", "")
         tem_caminho_pdf = False

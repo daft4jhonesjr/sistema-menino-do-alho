@@ -1463,12 +1463,15 @@ def api_pendencias_contador():
             )
         docs_pendentes = int(docs_q.count() or 0)
 
+        from services.vencimento_boleto import filtro_sql_cobranca_boleto
+
         vencidos = int(
             query_tenant(Venda)
             .filter(
                 Venda.situacao.in_(['PENDENTE', 'PARCIAL']),
                 Venda.data_vencimento.isnot(None),
                 Venda.data_vencimento < hoje,
+                filtro_sql_cobranca_boleto(Venda),
             )
             .count()
             or 0

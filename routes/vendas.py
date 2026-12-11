@@ -87,6 +87,11 @@ from services.config_helpers import (
 from services.query_utils import filtro_ano_data_venda
 from services.files_utils import _deletar_cloudinary_seguro
 from services.pendencia_documental import texto_pendencia_documental
+from services.vencimento_boleto import (
+    filtro_sql_cobranca_boleto,
+    pedido_conta_como_boleto_vencido,
+    registrar_prazo_comercial,
+)
 from services.faturadora import (
     identificar_faturadora_documento,
     montar_chaves_transferencia,
@@ -1555,6 +1560,7 @@ def listar_vendas():
         _q_totais = _q_totais.filter(
             Venda.data_vencimento.isnot(None),
             Venda.data_vencimento < _hoje_totais,
+            filtro_sql_cobranca_boleto(Venda),
         )
     total_geral_a_receber = float(_q_totais.scalar() or 0)
 
@@ -1828,16 +1834,10 @@ def listar_vendas():
             dv = doc_boleto.data_vencimento
         pedido['data_vencimento'] = dv
         hoje = get_hoje_brasil()
-        pedido['is_vencido'] = (
-            pedido.get('situacao') in ('PENDENTE', 'PARCIAL') and
-            dv is not None and
-            dv < hoje
-        )
-        pedido['is_vencido_para_abatimento'] = (
-            pedido.get('situacao') in ('PENDENTE', 'PARCIAL') and
-            dv is not None and
-            dv < hoje
-        )
+        # Alerta vermelho e filtro "vencidos" só para boleto (forma ou arquivo).
+        # Cheque/PIX com prazo, ou com data digitada à mão, não entram.
+        pedido['is_vencido'] = pedido_conta_como_boleto_vencido(pedido, hoje)
+        pedido['is_vencido_para_abatimento'] = pedido['is_vencido']
 
     n_nf = sum(1 for p in pedidos_agrupados if (p.get('caminho_nf') or '').strip())  # noqa: F841
     n_boleto = sum(1 for p in pedidos_agrupados if (p.get('caminho_boleto') or '').strip())  # noqa: F841
@@ -2347,6 +2347,7 @@ def listar_vendas():
                     ['PENDENTE', 'PARCIAL']
                 ),
                 func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA',
+                filtro_sql_cobranca_boleto(Venda),
             )
             .order_by(
                 Venda.data_vencimento.asc(),
@@ -3383,10 +3384,10 @@ def nova_venda():
             forma_pagamento=forma_pagamento,
             tipo_operacao=tipo_operacao,
             lucro_percentual=lucro_percentual,
-            prazo_dias=prazo_dias,
             status_entrega=status_entrega,
             empresa_id=empresa_id_atual(),
         )
+        vendas_gravadas = []
         venda = None
         if eh_pedido:
             venda = _criar_venda_sem_baixa(
@@ -3394,6 +3395,7 @@ def nova_venda():
                 quantidade_venda=quantidade_venda,
                 **campos_venda,
             )
+            vendas_gravadas.append(venda)
         else:
             try:
                 alocacoes = alocar_baixa_fifo(produto, quantidade_venda)
@@ -3411,6 +3413,9 @@ def nova_venda():
                     **campos_venda,
                 )
                 db.session.add(venda)
+                vendas_gravadas.append(venda)
+        for venda_gravada in vendas_gravadas:
+            registrar_prazo_comercial(venda_gravada, prazo_dias)
         db.session.flush()
         # --- INTEGRAÇÃO COM CAIXA (PILOTO AUTOMÁTICO V4) ---
         if venda and tipo_operacao != 'PERDA' and str(venda.situacao or '').strip().upper() in ('PAGO', 'CONCLUÍDO'):
@@ -3601,17 +3606,17 @@ def processar_carrinho():
                 forma_pagamento=forma_pagamento,
                 tipo_operacao=tipo_operacao,
                 lucro_percentual=lucro_percentual,
-                prazo_dias=prazo_dias,
                 status_entrega=status_entrega,
                 empresa_id=empresa_id_atual(),
             )
             if eh_pedido:
                 # Sob pedido: grava a venda no produto de catálogo, sem baixa FIFO.
-                _criar_venda_sem_baixa(
+                venda_pedido = _criar_venda_sem_baixa(
                     produto,
                     quantidade_venda=quantidade_venda,
                     **campos_venda,
                 )
+                registrar_prazo_comercial(venda_pedido, prazo_dias)
                 processados += 1
                 continue
 
@@ -3624,11 +3629,13 @@ def processar_carrinho():
                 return jsonify(ok=False, success=False, mensagem=msg, error=msg), 400
 
             for lote, qtd_lote in alocacoes:
-                db.session.add(Venda(
+                venda_lote = Venda(
                     produto_id=lote.id,
                     quantidade_venda=qtd_lote,
                     **campos_venda,
-                ))
+                )
+                registrar_prazo_comercial(venda_lote, prazo_dias)
+                db.session.add(venda_lote)
                 processados += 1
 
         db.session.commit()
@@ -4056,12 +4063,12 @@ def editar_venda(id):
                 if str(getattr(v_pedido, 'tipo_operacao', 'VENDA') or 'VENDA').upper() == 'PERDA':
                     v_pedido.situacao = 'PERDA'
                     v_pedido.forma_pagamento = None
-                    v_pedido.prazo_dias = None
+                    registrar_prazo_comercial(v_pedido, None)
                 else:
                     v_pedido.situacao = situacao_nova
                     v_pedido.forma_pagamento = forma_pagamento_nova
                     if prazo_enviado:
-                        v_pedido.prazo_dias = prazo_novo
+                        registrar_prazo_comercial(v_pedido, prazo_novo)
 
             venda.produto_id = produto_id
             preco_venda = safe_float(
@@ -4088,7 +4095,7 @@ def editar_venda(id):
                 venda.situacao = 'PERDA'
                 venda.forma_pagamento = None
                 venda.lucro_percentual = None
-                venda.prazo_dias = None
+                registrar_prazo_comercial(venda, None)
 
             # --- INTEGRAÇÃO COM CAIXA (PILOTO AUTOMÁTICO V4) ---
             vendas_do_pedido = vendas_do_pedido_alvo
@@ -5640,13 +5647,12 @@ def vendas_editar_massa():
                 for item in financeiras:
                     item.aplicar_vencimento_e_prazo(data_venc)
             elif prazo_novo is not None:
+                # Mesma regra da nova venda e da edição individual: prazo
+                # não preenche data_vencimento. Cheque e PIX ficam sem
+                # vencimento automático. Data digitada no campo próprio
+                # continua valendo (ramo data_venc acima).
                 for item in financeiras:
-                    item.prazo_dias = prazo_novo
-                    base = getattr(item, 'data_venda', None)
-                    if base is not None and hasattr(base, 'date'):
-                        base = base.date()
-                    if base is not None:
-                        item.data_vencimento = base + timedelta(days=prazo_novo)
+                    registrar_prazo_comercial(item, prazo_novo)
 
             if 'situacao' not in campos or not financeiras:
                 continue
