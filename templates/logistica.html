@@ -1895,12 +1895,12 @@ function copiarRomaneioWhatsApp() {
         const endereco = (cb.dataset.endereco || '').replace(/\s+/g, ' ').trim();
         const total    = (cb.dataset.total || '').replace(/\s+/g, ' ').trim();
         const itensProduto = _produtosSelecionadosRomaneio(cb);
-        const produtoTexto = itensProduto.length ? itensProduto.join(',\n') : '—';
+        const produtoTexto = itensProduto.length ? itensProduto.join(',\n\n') : '—';
 
         blocos.push(
             '📦 *Cliente:* ' + (cliente || '—') + '\n' +
             '📍 *Endereço:* ' + (endereco && endereco !== '—' ? endereco : 'Não informado') + '\n' +
-            '🛍 *Produto:* ' + (produtoTexto || '—') + '\n' +
+            '🛍 *Produto:*\n' + (produtoTexto || '—') + '\n' +
             '💰 *Total:* ' + (total || '—') + '\n' +
             '---------------------------'
         );
