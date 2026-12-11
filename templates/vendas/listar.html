@@ -3,6 +3,16 @@
 {% block title %}Vendas - Menino do Alho{% endblock %}
 
 {% block head_extras %}
+<script>
+(function () {
+    try {
+        var pendente = sessionStorage.getItem('pedido_editado_id') || sessionStorage.getItem('_vendas_estado_edicao');
+        if (pendente && window.history && 'scrollRestoration' in window.history) {
+            window.history.scrollRestoration = 'manual';
+        }
+    } catch (e) { /* sessionStorage indisponível */ }
+})();
+</script>
 <link href="https://cdn.jsdelivr.net/npm/tom-select@2.3.1/dist/css/tom-select.css" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <style>
@@ -198,6 +208,8 @@
         outline-offset: -2px;
         box-shadow: inset 0 0 0 2px #f97316;
         background-color: rgba(249, 115, 22, 0.12) !important;
+        scroll-margin-top: var(--vendas-menu-verde, 4.75rem);
+        scroll-margin-bottom: 5.5rem;
     }
     tr.pedido-resumo.pedido-recem-editado > td {
         background-color: rgba(249, 115, 22, 0.12) !important;
@@ -218,6 +230,8 @@
         border-color: #f97316 !important;
         box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.4) !important;
         background-color: rgba(249, 115, 22, 0.1) !important;
+        scroll-margin-top: var(--vendas-menu-verde, 4.75rem);
+        scroll-margin-bottom: 5.5rem;
     }
     #view-grade > .pedido-recem-editado:hover {
         background-color: rgba(249, 115, 22, 0.16) !important;
@@ -352,6 +366,26 @@
 {% endblock %}
 
 {% block content %}
+<script>
+(function() {
+    try {
+        var bruto = sessionStorage.getItem('_vendas_estado_edicao');
+        var simples = sessionStorage.getItem('pedido_editado_id');
+        var pedidoId = '';
+        if (bruto) {
+            var estado = JSON.parse(bruto);
+            if (estado && estado.pedidoId) {
+                if ((Date.now() - (estado.ts || 0)) > 120000) return;
+                pedidoId = String(estado.pedidoId);
+            }
+        }
+        if (!pedidoId && simples) pedidoId = String(simples);
+        if (!pedidoId) return;
+        window._vendasOverlayPedidoEditado = true;
+        if (typeof window.mostrarCarregamentoAcao === 'function') window.mostrarCarregamentoAcao(0);
+    } catch (e) { /* sessionStorage indisponível */ }
+})();
+</script>
 {# Cabeçalho principal da página — topo absoluto, antes do calendário. #}
 <div class="mb-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
     <div>
@@ -2387,6 +2421,7 @@ function loadingBotaoEditarVenda(formElement) {
                 loadingBotaoEditarVenda(form);
                 _salvarEstadoEdicao(form);
                 form.setAttribute('data-submitting', '1');
+                if (typeof window.mostrarCarregamentoAcao === 'function') window.mostrarCarregamentoAcao(0);
                 form.submit();
                 return;
             }
@@ -2413,6 +2448,7 @@ function loadingBotaoEditarVenda(formElement) {
                 loadingBotaoEditarVenda(form);
                 _salvarEstadoEdicao(form);
                 form.setAttribute('data-submitting', '1');
+                if (typeof window.mostrarCarregamentoAcao === 'function') window.mostrarCarregamentoAcao(0);
                 form.submit();
             });
         });
@@ -4907,12 +4943,52 @@ function ordenarVendasTabela(colIndex, tipo) {
 <!-- ─── Restauração de estado após salvar uma edição ─────────────────── -->
 <script>
 (function() {
+    try {
+        var pendentePrecoce = sessionStorage.getItem('pedido_editado_id') || sessionStorage.getItem('_vendas_estado_edicao');
+        if (pendentePrecoce && 'scrollRestoration' in history) {
+            history.scrollRestoration = 'manual';
+        }
+    } catch (e) { /* sessionStorage indisponível */ }
+
     var CHAVE = '_vendas_estado_edicao';
     var CHAVE_ID = 'pedido_editado_id';
     var TTL = 120000; // 2 min — cobre o POST e a carga automática do restante
 
     var estadoMemoria = null;
     var estadoDescartado = false;
+    var rolagemAgendada = false;
+    var tokenRolagem = 0;
+    var overlayPedidoAtivo = false;
+    var timerSegurancaOverlay = null;
+
+    // Mesmo card de #overlay-carregando-global (engrenagem verde + "Carregando...").
+    // tempoLimite 0 evita o fechamento automático de 600 ms.
+    function _mostrarOverlayPedidoEditado() {
+        window._vendasOverlayPedidoEditado = true;
+        overlayPedidoAtivo = true;
+        try {
+            if (typeof window.mostrarCarregamentoAcao === 'function') window.mostrarCarregamentoAcao(0);
+        } catch (e) { /* overlay indisponível */ }
+        if (!timerSegurancaOverlay) {
+            timerSegurancaOverlay = window.setTimeout(function() {
+                timerSegurancaOverlay = null;
+                _ocultarOverlayPedidoEditado();
+            }, 120000);
+        }
+    }
+
+    function _ocultarOverlayPedidoEditado() {
+        if (!overlayPedidoAtivo && !window._vendasOverlayPedidoEditado) return;
+        overlayPedidoAtivo = false;
+        window._vendasOverlayPedidoEditado = false;
+        if (timerSegurancaOverlay) {
+            window.clearTimeout(timerSegurancaOverlay);
+            timerSegurancaOverlay = null;
+        }
+        try {
+            if (typeof window.ocultarCarregamentoAcao === 'function') window.ocultarCarregamentoAcao();
+        } catch (e) { /* overlay indisponível */ }
+    }
 
     function _seletorPedido(prefixo, pedidoId) {
         var id = String(pedidoId);
@@ -4922,24 +4998,254 @@ function ordenarVendasTabela(colIndex, tipo) {
         return prefixo + '[data-pedido-id="' + seguro + '"]';
     }
 
-    function _localizarPedido(pedidoId) {
-        if (!pedidoId) return { tr: null, card: null };
-        return {
-            tr: document.querySelector(_seletorPedido('tr.pedido-resumo', pedidoId)),
-            card: document.querySelector(_seletorPedido('#view-grade > ', pedidoId))
-        };
+    function _travarRestauracaoDoNavegador() {
+        if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
     }
 
+    function _liberarRestauracaoDoNavegador() {
+        if ('scrollRestoration' in history) history.scrollRestoration = 'auto';
+    }
+
+    // display:none num ancestral não muda o display computado do filho.
+    // A checagem sobe a árvore e exige caixa com altura — lista e cards
+    // compartilham o mesmo data-pedido-id, e só um dos dois está na tela.
     function _estaVisivel(el) {
-        if (!el) return false;
+        if (!el || !el.isConnected) return false;
         var node = el;
-        while (node && node !== document.body) {
+        while (node && node !== document.body && node !== document.documentElement) {
+            if (node.hidden) return false;
             if (node.classList && (node.classList.contains('hidden') || node.classList.contains('filtro-empresa-oculto'))) {
+                return false;
+            }
+            var estilo = window.getComputedStyle(node);
+            if (!estilo || estilo.display === 'none' || estilo.visibility === 'hidden' || estilo.visibility === 'collapse') {
                 return false;
             }
             node = node.parentElement;
         }
-        return true;
+        return _temCaixaRenderizada(el);
+    }
+
+    function _temCaixaRenderizada(el) {
+        if (!el) return false;
+        var rect = el.getBoundingClientRect();
+        if (rect.height > 0 && rect.width > 0) return true;
+        if (el.cells && el.cells.length) {
+            var celula = el.cells[0].getBoundingClientRect();
+            return celula.height > 0 && celula.width > 0;
+        }
+        return false;
+    }
+
+    function _caixaDoAlvo(el) {
+        var rect = el.getBoundingClientRect();
+        if (rect.height > 0 && rect.width > 0) return rect;
+        if (el.cells && el.cells.length) {
+            var celula = el.cells[0].getBoundingClientRect();
+            if (celula.height > 0 && celula.width > 0) return celula;
+        }
+        return rect;
+    }
+
+    function _escolherAlvoVisivel(pedidoId) {
+        if (!pedidoId) return null;
+        var todos = document.querySelectorAll(_seletorPedido('', pedidoId));
+        var visiveis = [];
+        var i;
+        for (i = 0; i < todos.length; i++) {
+            if (_estaVisivel(todos[i])) visiveis.push(todos[i]);
+        }
+        if (!visiveis.length) return null;
+
+        var modo = 'lista';
+        try { modo = localStorage.getItem('vendas_view_mode') || 'lista'; } catch (e) { /* ignora */ }
+
+        var preferido = null;
+        var j;
+        for (j = 0; j < visiveis.length; j++) {
+            var el = visiveis[j];
+            if (el.classList && el.classList.contains('pedido-detalhes')) continue;
+            var ehCard = !!(el.parentElement && el.parentElement.id === 'view-grade');
+            var ehResumo = !!(el.classList && el.classList.contains('pedido-resumo'));
+            if (modo === 'grade' && ehCard) return el;
+            if (modo !== 'grade' && ehResumo) return el;
+            if ((ehCard || ehResumo) && !preferido) preferido = el;
+        }
+        if (preferido) return preferido;
+        for (j = 0; j < visiveis.length; j++) {
+            if (!visiveis[j].classList || !visiveis[j].classList.contains('pedido-detalhes')) return visiveis[j];
+        }
+        return visiveis[0];
+    }
+
+    function _alturaMenuVerde() {
+        var nav = document.getElementById('site-nav');
+        if (!nav) return 0;
+        var estilo = window.getComputedStyle(nav);
+        if (!estilo || estilo.display === 'none' || estilo.visibility === 'hidden') return 0;
+        if (estilo.position !== 'sticky' && estilo.position !== 'fixed') return 0;
+        var altura = nav.getBoundingClientRect().height;
+        return altura > 0 ? altura : 0;
+    }
+
+    // overflow-x:auto faz o eixo Y computar como auto. Só vale container
+    // com altura limitada e conteúdo que realmente transborda na vertical.
+    function _containerRolagemVertical(el) {
+        var node = el.parentElement;
+        while (node && node !== document.body && node !== document.documentElement) {
+            var estilo = window.getComputedStyle(node);
+            var oy = estilo ? estilo.overflowY : '';
+            var rolavel = oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+            if (rolavel &&
+                node.clientHeight > 0 &&
+                node.scrollHeight > node.clientHeight + 20 &&
+                node.clientHeight < window.innerHeight - 4) {
+                return node;
+            }
+            node = node.parentElement;
+        }
+        return null;
+    }
+
+    function _limitarTopo(topo, maxTopo) {
+        if (topo < 0) return 0;
+        if (maxTopo >= 0 && topo > maxTopo) return maxTopo;
+        return topo;
+    }
+
+    function _rolarContainer(container, el) {
+        var cRect = container.getBoundingClientRect();
+        var eRect = _caixaDoAlvo(el);
+        var topo = container.scrollTop + (eRect.top - cRect.top) - Math.max(0, (container.clientHeight - eRect.height) / 2);
+        var maxTopo = Math.max(0, container.scrollHeight - container.clientHeight);
+        topo = _limitarTopo(topo, maxTopo);
+        try {
+            container.scrollTo({ top: topo, left: container.scrollLeft, behavior: 'auto' });
+        } catch (e) {
+            container.scrollTop = topo;
+        }
+    }
+
+    function _rolarJanela(el) {
+        var menu = _alturaMenuVerde();
+        var rect = _caixaDoAlvo(el);
+        var y = window.pageYOffset || document.documentElement.scrollTop || document.body.scrollTop || 0;
+        var area = Math.max(0, window.innerHeight - menu);
+        var destino = y + rect.top - menu - Math.max(8, (area - rect.height) / 2);
+        var docAltura = Math.max(document.documentElement.scrollHeight || 0, document.body.scrollHeight || 0);
+        var maxTopo = Math.max(0, docAltura - window.innerHeight);
+        destino = _limitarTopo(destino, maxTopo);
+        try {
+            window.scrollTo({ top: destino, left: 0, behavior: 'auto' });
+        } catch (e) {
+            window.scrollTo(0, destino);
+        }
+        if (Math.abs((window.pageYOffset || 0) - destino) > 2) {
+            document.documentElement.scrollTop = destino;
+            document.body.scrollTop = destino;
+        }
+    }
+
+    function _prepararMargem(el) {
+        var margem = Math.ceil(_alturaMenuVerde() + 12) + 'px';
+        document.documentElement.style.setProperty('--vendas-menu-verde', margem);
+        el.style.scrollMarginTop = margem;
+        el.style.scrollMarginBottom = '5.5rem';
+    }
+
+    function _foraDoEnquadramento(el) {
+        var rect = _caixaDoAlvo(el);
+        if (!rect || rect.height <= 0) return true;
+        var container = _containerRolagemVertical(el);
+        var centroEl = rect.top + rect.height / 2;
+        if (container) {
+            var cRect = container.getBoundingClientRect();
+            return Math.abs(centroEl - (cRect.top + container.clientHeight / 2)) > 80;
+        }
+        var menu = _alturaMenuVerde();
+        var centroUtil = menu + (window.innerHeight - menu) / 2;
+        return Math.abs(centroEl - centroUtil) > 80;
+    }
+
+    function _rolarAte(el) {
+        var container = _containerRolagemVertical(el);
+        if (container) _rolarContainer(container, el);
+        else _rolarJanela(el);
+    }
+
+    function _cargaTotalPendente() {
+        return !!(window._vendasCargaTotalDisparada && !window._vendasTodosCarregados);
+    }
+
+    function _depoisDePintar(fn) {
+        function pintar() {
+            var raf = window.requestAnimationFrame || function(cb) { return window.setTimeout(cb, 16); };
+            raf(function() {
+                raf(function() {
+                    window.setTimeout(fn, 250);
+                });
+            });
+        }
+        if (document.readyState === 'complete') pintar();
+        else window.addEventListener('load', pintar, { once: true });
+    }
+
+    function _executarRolagem(pedidoId, token, tentativa) {
+        if (token !== tokenRolagem) return;
+        tentativa = tentativa || 0;
+        var ocultarOverlay = false;
+        try {
+            var alvo = _escolherAlvoVisivel(pedidoId);
+            if (!alvo) {
+                if (tentativa < 4) {
+                    window.setTimeout(function() { _executarRolagem(pedidoId, token, tentativa + 1); }, 150);
+                    return;
+                }
+                _liberarRestauracaoDoNavegador();
+                rolagemAgendada = false;
+                ocultarOverlay = true;
+                return;
+            }
+            _destacarPedido(pedidoId);
+            _prepararMargem(alvo);
+            _rolarAte(alvo);
+            ocultarOverlay = true;
+            window.setTimeout(function() {
+                if (token !== tokenRolagem) return;
+                try {
+                    var ainda = _escolherAlvoVisivel(pedidoId);
+                    if (ainda && _foraDoEnquadramento(ainda)) {
+                        _prepararMargem(ainda);
+                        _rolarAte(ainda);
+                    }
+                } finally {
+                    _liberarRestauracaoDoNavegador();
+                    rolagemAgendada = false;
+                }
+            }, 200);
+        } catch (e) {
+            _liberarRestauracaoDoNavegador();
+            rolagemAgendada = false;
+            ocultarOverlay = true;
+        } finally {
+            if (ocultarOverlay) _ocultarOverlayPedidoEditado();
+        }
+    }
+
+    function _agendarRolagem(pedidoId, forcar) {
+        if (!forcar && _cargaTotalPendente()) return;
+        var token = ++tokenRolagem;
+        rolagemAgendada = true;
+        var id = String(pedidoId);
+        _depoisDePintar(function() {
+            try {
+                _executarRolagem(id, token, 0);
+            } finally {
+                if (token === tokenRolagem && !rolagemAgendada && (overlayPedidoAtivo || window._vendasOverlayPedidoEditado)) {
+                    _ocultarOverlayPedidoEditado();
+                }
+            }
+        });
     }
 
     function _limparParametroUrl() {
@@ -4973,6 +5279,7 @@ function ordenarVendasTabela(colIndex, tipo) {
         estadoMemoria = null;
         estadoDescartado = true;
         _limparArmazenamento();
+        if (!rolagemAgendada) _liberarRestauracaoDoNavegador();
     }
 
     function _lerEstado() {
@@ -5005,15 +5312,18 @@ function ordenarVendasTabela(colIndex, tipo) {
         }
     }
 
-    // Aplica a borda laranja e rola até o elemento visível (tabela ou card).
-    // A classe permanece até o próximo reload — não há setTimeout de remoção.
+    // Aplica a borda laranja na linha e no card. A classe permanece até o
+    // próximo reload — não há setTimeout de remoção. A rolagem é agendada
+    // à parte, depois da pintura, para não ser cancelada pelo navegador.
     function _destacarPedido(pedidoId) {
-        var els = _localizarPedido(pedidoId);
-        if (!els.tr && !els.card) return false;
+        var trs = document.querySelectorAll(_seletorPedido('tr.pedido-resumo', pedidoId));
+        var cards = document.querySelectorAll(_seletorPedido('#view-grade > ', pedidoId));
+        if (!trs.length && !cards.length) return false;
 
-        if (els.tr) els.tr.classList.add('pedido-recem-editado');
-        if (els.card) {
-            els.card.classList.add(
+        var i;
+        for (i = 0; i < trs.length; i++) trs[i].classList.add('pedido-recem-editado');
+        for (i = 0; i < cards.length; i++) {
+            cards[i].classList.add(
                 'pedido-recem-editado',
                 'border-2',
                 'border-orange-500',
@@ -5021,13 +5331,6 @@ function ordenarVendasTabela(colIndex, tipo) {
                 'ring-orange-500/40',
                 'bg-orange-500/10'
             );
-        }
-
-        var alvo = null;
-        if (_estaVisivel(els.tr)) alvo = els.tr;
-        else if (_estaVisivel(els.card)) alvo = els.card;
-        if (alvo) {
-            alvo.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
         return true;
     }
@@ -5038,34 +5341,75 @@ function ordenarVendasTabela(colIndex, tipo) {
     // forcarLimpeza: encerra a busca mesmo sem achar (falha de rede / fim).
     window._restaurarEstadoEdicao = function(opcoes) {
         opcoes = opcoes || {};
-        var estado = _lerEstado();
-        if (!estado) return;
+        var manterOverlay = false;
+        try {
+            var estado = _lerEstado();
+            if (!estado) {
+                if (rolagemAgendada || _cargaTotalPendente()) manterOverlay = true;
+                return;
+            }
 
-        if (_destacarPedido(estado.pedidoId)) {
+            _mostrarOverlayPedidoEditado();
+
+            if (_destacarPedido(estado.pedidoId)) {
+                // Com a carga de "todos" ainda em curso, a borda já fica.
+                // A rolagem espera pararScroll(), senão o layout empurra o alvo.
+                if (_cargaTotalPendente() && !opcoes.forcarLimpeza) {
+                    manterOverlay = true;
+                    return;
+                }
+                _agendarRolagem(estado.pedidoId, !!opcoes.forcarLimpeza);
+                if (rolagemAgendada) {
+                    _concluirBusca();
+                    manterOverlay = true;
+                }
+                return;
+            }
+
+            if (opcoes.apenasSeEncontrado) {
+                manterOverlay = true;
+                return;
+            }
+
+            if (!opcoes.forcarLimpeza) {
+                var btn = document.getElementById('btn-carregar-tudo');
+                var podeCarregar = !!(btn && !window._vendasTodosCarregados && typeof window._vendasSolicitarCargaTotal === 'function');
+                if (podeCarregar && !window._vendasCargaTotalDisparada) {
+                    window._vendasCargaTotalDisparada = true;
+                    try {
+                        window._vendasSolicitarCargaTotal();
+                    } catch (e) {
+                        window._vendasCargaTotalDisparada = false;
+                        throw e;
+                    }
+                    manterOverlay = true;
+                    return;
+                }
+                // Carga ainda em andamento — pararScroll() conclui se não achar.
+                if (podeCarregar || (window._vendasCargaTotalDisparada && !window._vendasTodosCarregados)) {
+                    manterOverlay = true;
+                    return;
+                }
+            }
+
+            // Todos os dados já estão na página (ou a carga falhou) e o pedido
+            // não existe — filtrado, excluído ou fora do resultado. Encerra.
             _concluirBusca();
-            return;
+        } catch (e) {
+            manterOverlay = false;
+            try { _concluirBusca(); } catch (e2) { /* ignora */ }
+        } finally {
+            if (!manterOverlay) _ocultarOverlayPedidoEditado();
         }
-
-        if (opcoes.apenasSeEncontrado) return;
-
-        if (!opcoes.forcarLimpeza) {
-            var btn = document.getElementById('btn-carregar-tudo');
-            var podeCarregar = !!(btn && !window._vendasTodosCarregados && typeof window._vendasSolicitarCargaTotal === 'function');
-            if (podeCarregar && !window._vendasCargaTotalDisparada) {
-                window._vendasCargaTotalDisparada = true;
-                window._vendasSolicitarCargaTotal();
-                return;
-            }
-            // Carga ainda em andamento — pararScroll() conclui se não achar.
-            if (podeCarregar || (window._vendasCargaTotalDisparada && !window._vendasTodosCarregados)) {
-                return;
-            }
-        }
-
-        // Todos os dados já estão na página (ou a carga falhou) e o pedido
-        // não existe — filtrado, excluído ou fora do resultado. Encerra.
-        _concluirBusca();
     };
+
+    if (_lerEstado()) {
+        _travarRestauracaoDoNavegador();
+        _mostrarOverlayPedidoEditado();
+    } else {
+        _liberarRestauracaoDoNavegador();
+        _ocultarOverlayPedidoEditado();
+    }
 
     document.addEventListener('DOMContentLoaded', function() {
         window._restaurarEstadoEdicao();
