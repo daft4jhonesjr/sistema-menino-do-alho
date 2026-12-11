@@ -31,7 +31,7 @@
                 {% for e in entregas %}
                 <tr class="hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition ios-draggable-item" data-id="{{ e.ids|join(',') }}">
                     <td class="px-4 py-4">
-                        <input type="checkbox" class="check-entrega rounded border-gray-300 dark:border-gray-600 text-emerald-600 focus:ring-emerald-500" value="{{ e.ids[0] }}" data-ids="{{ e.ids|join(',') }}" data-caixas="{{ e.quantidade or 0 }}" data-endereco="{{ e.endereco }}" data-cliente="{{ e.cliente_nome }}" data-produtos="{{ e.produtos|join(' || ') }}" data-total="{{ e.total | formato_moeda }}">
+                        <input type="checkbox" class="check-entrega rounded border-gray-300 dark:border-gray-600 text-emerald-600 focus:ring-emerald-500" value="{{ e.ids[0] }}" data-ids="{{ e.ids|join(',') }}" data-caixas="{{ e.quantidade or 0 }}" data-endereco="{{ e.endereco }}" data-cliente="{{ e.cliente_nome }}" data-produtos="{{ e.produtos|join(' || ') }}" data-total="{{ e.total | formato_moeda }}" data-itens-resumo='{{ (e.itens_resumo or [])|tojson }}'>
                     </td>
                     <td class="px-6 py-4 text-sm text-gray-700 dark:text-gray-300">{{ e.data }}</td>
                     <td class="px-6 py-4 text-sm font-medium text-gray-900 dark:text-gray-100">
@@ -94,7 +94,7 @@
         {% for e in entregas %}
         <div class="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl p-4 shadow-sm dark:shadow-lg flex flex-col gap-3 ios-draggable-item" data-id="{{ e.ids|join(',') }}" data-ids="{{ e.ids|join(',') }}">
             <div class="flex items-center justify-between gap-3">
-                <input type="checkbox" class="check-entrega check-entrega-card rounded border-gray-300 dark:border-gray-600 text-emerald-600 focus:ring-emerald-500" value="{{ e.ids[0] }}" data-ids="{{ e.ids|join(',') }}" data-caixas="{{ e.quantidade or 0 }}" data-endereco="{{ e.endereco }}" data-cliente="{{ e.cliente_nome }}" data-produtos="{{ e.produtos|join(' || ') }}" data-total="{{ e.total | formato_moeda }}">
+                <input type="checkbox" class="check-entrega check-entrega-card rounded border-gray-300 dark:border-gray-600 text-emerald-600 focus:ring-emerald-500" value="{{ e.ids[0] }}" data-ids="{{ e.ids|join(',') }}" data-caixas="{{ e.quantidade or 0 }}" data-endereco="{{ e.endereco }}" data-cliente="{{ e.cliente_nome }}" data-produtos="{{ e.produtos|join(' || ') }}" data-total="{{ e.total | formato_moeda }}" data-itens-resumo='{{ (e.itens_resumo or [])|tojson }}'>
                 <span class="text-xs text-gray-500 dark:text-gray-400">{{ e.data }}</span>
             </div>
             <div class="flex-1 min-w-0 space-y-2">
@@ -582,7 +582,14 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         if (!caixas) caixas = 1;
         var cls = 'check-entrega rounded border-gray-300 dark:border-gray-600 text-emerald-600 focus:ring-emerald-500' + (extraClass ? ' ' + extraClass : '');
-        return 'class="' + cls + '" value="' + escapeHtml(vendaRef) + '" data-ids="' + escapeHtml(idsRaw) + '" data-caixas="' + escapeHtml(caixas) + '" data-endereco="' + escapeHtml(e.endereco || '') + '" data-cliente="' + escapeHtml(e.cliente_nome || '') + '" data-produtos="' + escapeHtml(produtosAttr) + '" data-total="' + escapeHtml(formatMoeda(e.total)) + '"';
+        var itensResumoAttr = '[]';
+        try {
+            var itensResumo = (e && Array.isArray(e.itens_resumo)) ? e.itens_resumo : [];
+            itensResumoAttr = escapeHtml(JSON.stringify(itensResumo));
+        } catch (errResumo) {
+            itensResumoAttr = '[]';
+        }
+        return 'class="' + cls + '" value="' + escapeHtml(vendaRef) + '" data-ids="' + escapeHtml(idsRaw) + '" data-caixas="' + escapeHtml(caixas) + '" data-endereco="' + escapeHtml(e.endereco || '') + '" data-cliente="' + escapeHtml(e.cliente_nome || '') + '" data-produtos="' + escapeHtml(produtosAttr) + '" data-total="' + escapeHtml(formatMoeda(e.total)) + '" data-itens-resumo="' + itensResumoAttr + '"';
     }
 
     function criarLinhaEntrega(e, status) {
@@ -1810,6 +1817,69 @@ function marcarCardsComoProcessados() {
     });
 }
 
+var _TAMANHOS_RESUMO_IGNORADOS = {
+    '': true,
+    'N/A': true,
+    'NA': true,
+    'S/N': true,
+    'NENHUMA': true
+};
+
+function _normalizarTamanhoResumo(tamanho) {
+    var valor = String(tamanho == null ? '' : tamanho).trim().toUpperCase();
+    if (_TAMANHOS_RESUMO_IGNORADOS[valor]) return '';
+    return valor;
+}
+
+function _pluralCaixas(qtd) {
+    return Number(qtd) === 1 ? 'caixa' : 'caixas';
+}
+
+function _lerItensResumoCheckbox(cb) {
+    if (!cb || !cb.getAttribute) return [];
+    var bruto = cb.getAttribute('data-itens-resumo');
+    if (!bruto || !String(bruto).trim()) return [];
+    try {
+        var parsed = JSON.parse(bruto);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (err) {
+        return [];
+    }
+}
+
+function _acumularResumoCaixas(mapa, itens) {
+    if (!Array.isArray(itens)) return;
+    itens.forEach(function(item) {
+        if (!item || typeof item !== 'object') return;
+        var tipo = String(item.tipo || '').trim().toUpperCase();
+        if (!tipo) return;
+        var qtd = parseInt(item.quantidade, 10);
+        if (isNaN(qtd) || qtd <= 0) return;
+        if (!mapa[tipo]) mapa[tipo] = { total: 0, tamanhos: {} };
+        mapa[tipo].total += qtd;
+        var tamanho = _normalizarTamanhoResumo(item.tamanho);
+        if (tamanho) {
+            mapa[tipo].tamanhos[tamanho] = (mapa[tipo].tamanhos[tamanho] || 0) + qtd;
+        }
+    });
+}
+
+function _formatarBlocoResumoCaixas(mapa) {
+    var tipos = Object.keys(mapa || {});
+    if (!tipos.length) return '';
+    var linhas = ['📦 *RESUMO DE CAIXAS:*'];
+    tipos.forEach(function(tipo) {
+        var info = mapa[tipo];
+        linhas.push('• *Total de ' + tipo + ':* ' + info.total + ' ' + _pluralCaixas(info.total));
+        if (tipo === 'ALHO') return;
+        Object.keys(info.tamanhos || {}).forEach(function(tamanho) {
+            var qtd = info.tamanhos[tamanho];
+            linhas.push('  - ' + qtd + ' ' + _pluralCaixas(qtd) + ' de ' + tamanho);
+        });
+    });
+    return linhas.join('\n');
+}
+
 function copiarRomaneioWhatsApp() {
     const selecionados = _checksEntregaSelecionadosUnicos();
 
@@ -1819,6 +1889,7 @@ function copiarRomaneioWhatsApp() {
     }
 
     const blocos = [];
+    const resumoCaixas = {};
     selecionados.forEach(function(cb) {
         const cliente  = (cb.dataset.cliente || '').replace(/\s+/g, ' ').trim();
         const endereco = (cb.dataset.endereco || '').replace(/\s+/g, ' ').trim();
@@ -1833,6 +1904,7 @@ function copiarRomaneioWhatsApp() {
             '💰 *Total:* ' + (total || '—') + '\n' +
             '---------------------------'
         );
+        _acumularResumoCaixas(resumoCaixas, _lerItensResumoCheckbox(cb));
     });
 
     if (blocos.length === 0) {
@@ -1841,9 +1913,13 @@ function copiarRomaneioWhatsApp() {
     }
 
     const dataFormatada = new Date().toLocaleDateString('pt-BR');
-    const textoFinal = '🚚 *ROMANEIO DE ENTREGAS* 🚚\n'
+    var textoFinal = '🚚 *ROMANEIO DE ENTREGAS* 🚚\n'
         + '🗓 ' + dataFormatada + ' — ' + blocos.length + ' pedido(s)\n\n'
         + blocos.join('\n\n');
+    var blocoResumo = _formatarBlocoResumoCaixas(resumoCaixas);
+    if (blocoResumo) {
+        textoFinal += '\n' + blocoResumo;
+    }
 
     _copiarTextoRomaneio(textoFinal);
     marcarCardsComoProcessados();

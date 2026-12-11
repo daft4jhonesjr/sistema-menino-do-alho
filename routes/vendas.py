@@ -2776,6 +2776,34 @@ def _formatar_data_com_dia_semana(data_venda):
     return formatar_data_com_dia_semana(data_venda)
 
 
+_TAMANHOS_RESUMO_IGNORADOS = frozenset({'', 'N/A', 'NA', 'S/N', 'NENHUMA'})
+
+
+def _tamanho_resumo_caixa(tamanho):
+    """Tamanho útil no resumo de caixas. Valores vazios ou genéricos viram string vazia."""
+    valor = (tamanho or '').strip().upper()
+    if valor in _TAMANHOS_RESUMO_IGNORADOS:
+        return ''
+    return valor
+
+
+def _item_resumo_caixa(venda):
+    """Item estruturado (tipo, tamanho, quantidade) para o romaneio do WhatsApp."""
+    produto = getattr(venda, 'produto', None)
+    tipo = ''
+    tamanho = ''
+    if produto is not None:
+        tipo = (getattr(produto, 'tipo', None) or '').strip().upper()
+        tamanho = _tamanho_resumo_caixa(getattr(produto, 'tamanho', None))
+    item = {
+        'tipo': tipo or 'OUTROS',
+        'quantidade': int(getattr(venda, 'quantidade_venda', 0) or 0),
+    }
+    if tamanho:
+        item['tamanho'] = tamanho
+    return item
+
+
 def _agrupar_pedidos_logistica(vendas, ordem_log=None):
     """Agrupa vendas em pedidos (cliente/NF/data) e aplica ordem customizada da sessão."""
     pedidos_dict = {}
@@ -2804,6 +2832,7 @@ def _agrupar_pedidos_logistica(vendas, ordem_log=None):
                 'cliente_nome': cliente.nome_cliente or 'Sem Nome',
                 'endereco': (cliente.endereco_para_mapa or cliente.endereco or ''),
                 'produtos': [],
+                'itens_resumo': [],
                 'quantidade': 0,
                 'total': 0.0,
                 'status_entrega': v.status_entrega or 'PENDENTE',
@@ -2813,6 +2842,7 @@ def _agrupar_pedidos_logistica(vendas, ordem_log=None):
         produto_nome = v.produto.nome_produto if v.produto else 'Item'
         pedidos_dict[pedido_key]['ids'].append(v.id)
         pedidos_dict[pedido_key]['produtos'].append(f"{v.quantidade_venda}x {produto_nome}")
+        pedidos_dict[pedido_key]['itens_resumo'].append(_item_resumo_caixa(v))
         pedidos_dict[pedido_key]['quantidade'] += int(getattr(v, 'quantidade_venda', 0) or 0)
         pedidos_dict[pedido_key]['total'] += float(v.calcular_total())
 
