@@ -22,6 +22,7 @@ Rotas extraídas do legado ``app.py`` (Fase 3 da refatoração):
     * POST /api/vendas/<id>/desvincular/<tipo>      desvincular_documento_rapido
     * POST /api/vendas/<id>/clonar_documentos       clonar_documentos_por_nf
     * POST /vendas/deletar_massa                    vendas_deletar_massa
+    * POST /vendas/editar_massa                     vendas_editar_massa
     * GET/POST /vendas/importar                     importar_vendas       (admin)
 
 Endpoints novos: prefixo ``vendas.`` (ex.: ``vendas.listar_vendas``).
@@ -5352,6 +5353,319 @@ def vendas_deletar_massa():
             extras={'ok': False},
             chave_mensagem='mensagem',
             contexto='bulk_delete_vendas',
+        )
+
+
+_CAMPOS_MASSA_PROIBIDOS = frozenset({
+    'cliente_id', 'cliente_avulso', 'produto_id', 'quantidade_venda', 'quantidade',
+    'preco_venda', 'preco_unitario', 'nf', 'data_venda',
+})
+_CAMPOS_MASSA_PERMITIDOS = frozenset({
+    'forma_pagamento', 'situacao', 'empresa_faturadora', 'status_entrega',
+    'prazo_dias', 'data_vencimento', 'lucro_percentual',
+})
+_FORMAS_MASSA = frozenset({'BOLETO', 'DINHEIRO', 'PIX', 'CHEQUE', 'TRANSFERENCIA'})
+_SITUACOES_MASSA = frozenset({'PENDENTE', 'PAGO', 'PARCIAL'})
+_ENTREGAS_MASSA = frozenset({'PENDENTE', 'ENTREGUE'})
+
+
+def _linha_perda_massa(venda):
+    return str(getattr(venda, 'tipo_operacao', 'VENDA') or 'VENDA').strip().upper() == 'PERDA'
+
+
+def _lancamentos_caixa_do_grupo(linhas):
+    ids = sorted({int(v.id) for v in linhas if getattr(v, 'id', None) is not None})
+    if not ids:
+        return []
+    filtros = [LancamentoCaixa.descricao.like(f"Venda #{vid} -%") for vid in ids]
+    return query_tenant(LancamentoCaixa).filter(or_(*filtros)).all()
+
+
+@vendas_bp.route('/vendas/editar_massa', methods=['POST'])
+def vendas_editar_massa():
+    """Altera em lote só campos de cabeçalho e financeiro.
+
+    Cliente, produto, quantidade, preço, NF e data da venda são recusados.
+    Cada id selecionado expande para todas as linhas do mesmo pedido
+    (``_vendas_do_pedido``), na mesma transação.
+    """
+    data = request.get_json(silent=True) or {}
+    ids_raw = data.get('ids', [])
+    campos_raw = data.get('campos') if isinstance(data.get('campos'), dict) else {}
+    if not ids_raw:
+        return jsonify({'ok': False, 'mensagem': 'Nenhum pedido selecionado.'}), 400
+    try:
+        ids = list({int(x) for x in ids_raw if x is not None and str(x).strip() != ''})
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'mensagem': 'IDs inválidos.'}), 400
+    if not ids:
+        return jsonify({'ok': False, 'mensagem': 'Nenhum pedido selecionado.'}), 400
+    if len(ids) > 500:
+        return jsonify({'ok': False, 'mensagem': 'Selecione no máximo 500 registros por vez.'}), 400
+
+    proibidos = [chave for chave in campos_raw if chave in _CAMPOS_MASSA_PROIBIDOS]
+    if proibidos:
+        return jsonify({
+            'ok': False,
+            'mensagem': (
+                'A edição em massa não altera cliente, produto, quantidade, '
+                'preço, nota fiscal nem data da venda.'
+            ),
+        }), 400
+    desconhecidos = [chave for chave in campos_raw if chave not in _CAMPOS_MASSA_PERMITIDOS]
+    if desconhecidos:
+        return jsonify({'ok': False, 'mensagem': 'Há campos que não podem ser alterados em massa.'}), 400
+
+    campos = {}
+    for chave, valor in campos_raw.items():
+        if valor is None:
+            continue
+        texto = str(valor).strip()
+        if texto == '' or texto.lower() in ('none', 'null', 'undefined'):
+            continue
+        campos[chave] = texto
+    if not campos:
+        return jsonify({
+            'ok': False,
+            'mensagem': 'Escolha ao menos um campo para alterar.',
+        }), 400
+
+    if 'situacao' in campos:
+        campos['situacao'] = campos['situacao'].upper()
+        if campos['situacao'] not in _SITUACOES_MASSA:
+            return jsonify({'ok': False, 'mensagem': 'Situação inválida.'}), 400
+    if 'forma_pagamento' in campos:
+        campos['forma_pagamento'] = campos['forma_pagamento'].strip().upper()
+        if campos['forma_pagamento'] not in _FORMAS_MASSA:
+            return jsonify({'ok': False, 'mensagem': 'Forma de pagamento inválida.'}), 400
+    if 'status_entrega' in campos:
+        campos['status_entrega'] = campos['status_entrega'].strip().upper()
+        if campos['status_entrega'] not in _ENTREGAS_MASSA:
+            return jsonify({'ok': False, 'mensagem': 'Status de entrega inválido.'}), 400
+
+    empresa_nova = None
+    if 'empresa_faturadora' in campos:
+        empresa_nova, err_empresa = _validar_empresa_faturadora(campos['empresa_faturadora'])
+        if err_empresa:
+            return jsonify({'ok': False, 'mensagem': err_empresa}), 400
+
+    prazo_novo = None
+    if 'prazo_dias' in campos:
+        prazo_novo = _parse_prazo_dias(campos['prazo_dias'])
+        if prazo_novo is None:
+            return jsonify({'ok': False, 'mensagem': 'Prazo em dias inválido.'}), 400
+    data_venc = None
+    if 'data_vencimento' in campos:
+        try:
+            data_venc = date.fromisoformat(campos['data_vencimento'][:10])
+        except ValueError:
+            return jsonify({'ok': False, 'mensagem': 'Data de vencimento inválida.'}), 400
+        campos.pop('prazo_dias', None)
+        prazo_novo = None
+
+    lucro_novo = None
+    if 'lucro_percentual' in campos:
+        try:
+            bruto = campos['lucro_percentual'].replace('.', '').replace(',', '.') if (
+                ',' in campos['lucro_percentual'] and '.' in campos['lucro_percentual']
+            ) else campos['lucro_percentual'].replace(',', '.')
+            lucro_novo = Decimal(bruto).quantize(Decimal('0.01'))
+        except Exception:
+            return jsonify({'ok': False, 'mensagem': 'Lucro percentual inválido.'}), 400
+        if lucro_novo < 0:
+            lucro_novo = Decimal('0.00')
+
+    try:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+
+        vendas = (
+            query_tenant(Venda)
+            .options(joinedload(Venda.cliente), joinedload(Venda.produto))
+            .filter(Venda.id.in_(ids))
+            .all()
+        )
+        if not vendas:
+            return jsonify({'ok': False, 'mensagem': 'Nenhum pedido encontrado.'}), 404
+        if len({v.id for v in vendas}) != len(ids):
+            return jsonify({
+                'ok': False,
+                'mensagem': 'Alguns pedidos não foram encontrados. Nenhuma alteração foi salva.',
+            }), 400
+
+        grupos = []
+        cobertos = set()
+        for venda in vendas:
+            if venda.id in cobertos:
+                continue
+            grupo = _vendas_do_pedido(venda) or [venda]
+            for item in grupo:
+                cobertos.add(item.id)
+            grupos.append(grupo)
+
+        for grupo in grupos:
+            for item in grupo:
+                if not _usuario_pode_gerenciar_venda(item):
+                    return jsonify({
+                        'ok': False,
+                        'mensagem': 'Você não tem permissão para editar um dos pedidos selecionados.',
+                    }), 403
+
+        if 'situacao' in campos:
+            financeiras_selecao = [
+                item
+                for grupo in grupos
+                for item in grupo
+                if not _linha_perda_massa(item)
+            ]
+            if not financeiras_selecao:
+                return jsonify({
+                    'ok': False,
+                    'mensagem': 'Pedidos de PERDA não alteram situação nem valores financeiros.',
+                }), 400
+            if campos['situacao'] == 'PARCIAL':
+                for item in financeiras_selecao:
+                    pago = Decimal(str(getattr(item, 'valor_pago', None) or 0))
+                    total = Decimal(str(item.calcular_total() or 0))
+                    if not (pago > Decimal('0.01') and pago < (total - Decimal('0.01'))):
+                        return jsonify({
+                            'ok': False,
+                            'mensagem': (
+                                'Para registrar pagamento parcial, use o botão Receber Pagamento '
+                                'em cada pedido. A edição em massa só mantém Parcial quando o '
+                                'valor pago já está entre zero e o total.'
+                            ),
+                        }), 400
+
+        for grupo in grupos:
+            for item in grupo:
+                _assumir_ownership_venda_orfa(item)
+            financeiras = [item for item in grupo if not _linha_perda_massa(item)]
+
+            if empresa_nova is not None:
+                for item in grupo:
+                    item.empresa_faturadora = empresa_nova
+            if 'status_entrega' in campos:
+                for item in grupo:
+                    item.status_entrega = campos['status_entrega']
+            if 'forma_pagamento' in campos:
+                for item in financeiras:
+                    item.forma_pagamento = campos['forma_pagamento']
+            if 'lucro_percentual' in campos:
+                for item in financeiras:
+                    item.lucro_percentual = lucro_novo if lucro_novo and lucro_novo > 0 else None
+            if data_venc is not None:
+                for item in financeiras:
+                    item.aplicar_vencimento_e_prazo(data_venc)
+            elif prazo_novo is not None:
+                for item in financeiras:
+                    item.prazo_dias = prazo_novo
+                    base = getattr(item, 'data_venda', None)
+                    if base is not None and hasattr(base, 'date'):
+                        base = base.date()
+                    if base is not None:
+                        item.data_vencimento = base + timedelta(days=prazo_novo)
+
+            if 'situacao' not in campos or not financeiras:
+                continue
+
+            nova = campos['situacao']
+            for item in financeiras:
+                item.situacao = nova
+                if nova == 'PAGO':
+                    item.valor_pago = Decimal(str(item.calcular_total() or Decimal('0.00')))
+                elif nova == 'PENDENTE':
+                    item.valor_pago = Decimal('0.00')
+
+            if nova == 'PARCIAL':
+                continue
+
+            lancamentos = _lancamentos_caixa_do_grupo(grupo)
+            if nova == 'PENDENTE':
+                for lanc in lancamentos:
+                    db.session.delete(lanc)
+                continue
+
+            if any(str(getattr(lanc, 'tipo', '') or '').upper() == 'ENTRADA' for lanc in lancamentos):
+                continue
+            valor_pedido = sum(float(item.calcular_total() or 0) for item in financeiras)
+            if valor_pedido <= 0:
+                continue
+            ancora = min(financeiras, key=lambda item: item.id)
+            cliente = getattr(ancora, 'cliente', None)
+            nome_cliente = cliente.nome_cliente if cliente else 'Cliente Avulso'
+            forma_pgto = (
+                campos.get('forma_pagamento')
+                or ancora.forma_pagamento
+                or 'Dinheiro'
+            )
+            forma_upper = str(forma_pgto or '').upper()
+            data_lanc = data_venc if ('BOLETO' in forma_upper and data_venc) else None
+            if data_lanc is None:
+                for item in financeiras:
+                    dv = getattr(item, 'data_vencimento', None)
+                    if dv and 'BOLETO' in forma_upper:
+                        data_lanc = dv
+                        break
+            if data_lanc is None:
+                data_lanc = date.today()
+            eh_bacalhau = any(
+                (getattr(item, 'produto', None) is not None)
+                and ('BACALHAU' in str(getattr(item.produto, 'tipo', '') or '').upper())
+                for item in grupo
+            )
+            descricao = f"Venda #{ancora.id} - {nome_cliente}"
+            db.session.add(LancamentoCaixa(
+                data=data_lanc,
+                descricao=descricao,
+                tipo='ENTRADA',
+                categoria='Entrada Cliente',
+                forma_pagamento=forma_pgto,
+                valor=valor_pedido,
+                setor='BACALHAU' if eh_bacalhau else 'GERAL',
+                usuario_id=current_user.id,
+                empresa_id=empresa_id_atual(),
+            ))
+            if 'boleto' in str(forma_pgto or '').lower():
+                db.session.add(LancamentoCaixa(
+                    data=data_lanc,
+                    descricao=f"{descricao} (Repasse Fornecedor)",
+                    tipo='SAIDA',
+                    categoria='Saída Fornecedor',
+                    forma_pagamento=forma_pgto,
+                    valor=valor_pedido,
+                    setor='BACALHAU' if eh_bacalhau else 'GERAL',
+                    usuario_id=current_user.id,
+                    empresa_id=empresa_id_atual(),
+                ))
+
+        db.session.commit()
+        limpar_cache_dashboard()
+        n_pedidos = len(grupos)
+        n_linhas = sum(len(grupo) for grupo in grupos)
+        registrar_log(
+            'EDITAR',
+            'VENDAS',
+            f"Edição em massa de {n_pedidos} pedido(s) ({n_linhas} linha(s)). "
+            f"Campos: {', '.join(sorted(campos))}.",
+        )
+        return jsonify({
+            'ok': True,
+            'mensagem': f'{n_pedidos} pedido(s) atualizado(s).',
+            'pedidos': n_pedidos,
+            'linhas': n_linhas,
+            'campos': sorted(campos),
+        })
+    except Exception as e:
+        db.session.rollback()
+        return erro_json(
+            e,
+            'Não foi possível salvar a edição em massa.',
+            extras={'ok': False},
+            chave_mensagem='mensagem',
+            contexto='vendas_editar_massa',
         )
 
 

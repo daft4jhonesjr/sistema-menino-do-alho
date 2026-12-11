@@ -1141,6 +1141,9 @@
     <div id="bulk-action-bar" class="hidden sticky top-0 z-50 w-full border-b border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/40 px-4 py-3 shadow-md flex flex-wrap items-center justify-between gap-3">
         <span id="bulk-action-count" class="text-sm font-medium text-red-800 dark:text-red-200">0 itens selecionados</span>
         <div class="flex items-center gap-2">
+            <button type="button" id="bulk-action-edit" class="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-amber-600 dark:bg-amber-400 dark:text-slate-900 dark:hover:bg-amber-300 transition focus:outline-none focus:ring-2 focus:ring-amber-400 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-gray-900">
+                <i data-lucide="pencil" class="w-4 h-4"></i> Editar Selecionados
+            </button>
             <button type="button" id="bulk-action-cancel" class="rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-600 transition">Cancelar</button>
             <button type="button" id="bulk-action-confirm" class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 transition focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2">Confirmar Exclusão</button>
         </div>
@@ -1505,6 +1508,82 @@
                 </div>
             </form>
         </div>
+    </div>
+</div>
+
+<!-- Modal Edição em Massa: só campos de cabeçalho/financeiro. Cliente, produto,
+     quantidade, preço, NF e data da venda ficam de fora de propósito. -->
+<div id="modal-editar-massa-wrap" class="fixed inset-0 z-[80] hidden" aria-hidden="true">
+    <div class="fixed inset-0 bg-black/60 z-[80]" id="modal-editar-massa-overlay"></div>
+    <div class="fixed left-1/2 top-1/2 z-[80] -translate-x-1/2 -translate-y-1/2 w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-xl shadow-sm dark:shadow-none border border-gray-200 dark:border-slate-700 text-gray-900 dark:text-slate-100" onclick="event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="modal-editar-massa-titulo">
+        <div class="sticky top-0 flex justify-between items-center px-8 py-5 bg-amber-600 text-white rounded-t-xl z-10">
+            <h3 id="modal-editar-massa-titulo" class="text-xl font-bold flex items-center">
+                <i data-lucide="pencil" class="w-5 h-5 mr-2"></i>Edição em Massa
+            </h3>
+            <button type="button" class="modal-editar-massa-fechar w-10 h-10 flex items-center justify-center rounded-full hover:bg-amber-500 text-white font-bold transition" title="Fechar" aria-label="Fechar">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <form id="form-editar-massa" class="p-8">
+            <p id="modal-editar-massa-subtitulo" class="text-sm font-semibold text-gray-800 dark:text-slate-100">Editando os pedidos selecionados</p>
+            <p class="mt-1 mb-5 text-xs text-gray-500 dark:text-slate-400">Apenas os campos preenchidos abaixo serão alterados; campos deixados em "Não alterar" permanecerão intactos.</p>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                    <label for="massa_forma_pagamento" class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">Forma de Pagamento</label>
+                    <select id="massa_forma_pagamento" name="forma_pagamento" class="w-full px-4 py-2.5 border border-gray-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-amber-500 focus:border-amber-500 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100">
+                        <option value="">— Não alterar —</option>
+                        <option value="BOLETO">Boleto</option>
+                        <option value="DINHEIRO">Dinheiro</option>
+                        <option value="PIX">Pix</option>
+                        <option value="CHEQUE">Cheque</option>
+                        <option value="TRANSFERENCIA">Transferência</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="massa_situacao" class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">Situação</label>
+                    <select id="massa_situacao" name="situacao" class="w-full px-4 py-2.5 border border-gray-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-amber-500 focus:border-amber-500 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100">
+                        <option value="">— Não alterar —</option>
+                        <option value="PENDENTE">Pendente</option>
+                        <option value="PARCIAL">Parcial</option>
+                        <option value="PAGO">Pago</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="massa_empresa_faturadora" class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">Empresa Faturadora</label>
+                    <select id="massa_empresa_faturadora" name="empresa_faturadora" class="w-full px-4 py-2.5 border border-gray-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-amber-500 focus:border-amber-500 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100">
+                        <option value="">— Não alterar —</option>
+                        {% for f in fornecedores %}
+                        <option value="{{ f.nome }}">{{ f.nome }}</option>
+                        {% endfor %}
+                        <option value="NENHUM">NENHUM</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="massa_status_entrega" class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">Status de Entrega</label>
+                    <select id="massa_status_entrega" name="status_entrega" class="w-full px-4 py-2.5 border border-gray-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-amber-500 focus:border-amber-500 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100">
+                        <option value="">— Não alterar —</option>
+                        <option value="PENDENTE">Pendente</option>
+                        <option value="ENTREGUE">Entregue</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="massa_prazo_dias" class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">Prazo (Dias)</label>
+                    <input type="number" id="massa_prazo_dias" name="prazo_dias" min="0" max="3650" step="1" inputmode="numeric" placeholder="Não alterar" class="w-full px-4 py-2.5 border border-gray-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-amber-500 focus:border-amber-500 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 placeholder:text-gray-400 dark:placeholder:text-slate-500">
+                </div>
+                <div>
+                    <label for="massa_data_vencimento" class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">Data de Vencimento</label>
+                    <input type="date" id="massa_data_vencimento" name="data_vencimento" placeholder="Não alterar" class="w-full px-4 py-2.5 border border-gray-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-amber-500 focus:border-amber-500 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100">
+                </div>
+                <div class="md:col-span-2">
+                    <label for="massa_lucro_percentual" class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">Lucro (%) Opcional</label>
+                    <input type="number" id="massa_lucro_percentual" name="lucro_percentual" min="0" step="0.01" inputmode="decimal" placeholder="Não alterar" class="w-full px-4 py-2.5 border border-gray-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-amber-500 focus:border-amber-500 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 placeholder:text-gray-400 dark:placeholder:text-slate-500">
+                </div>
+            </div>
+            <div class="grid grid-cols-2 gap-3 w-full mt-6 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+                <button type="button" class="modal-editar-massa-fechar w-full block bg-gray-200 dark:bg-slate-800 text-gray-700 dark:text-slate-200 border border-transparent dark:border-slate-700 px-4 py-2.5 rounded-xl hover:bg-gray-300 dark:hover:bg-slate-700 transition font-medium">Cancelar</button>
+                <button type="submit" id="btn-salvar-editar-massa" class="w-full block bg-emerald-700 text-white px-4 py-2.5 rounded-xl hover:bg-emerald-600 transition font-medium">Salvar Alterações</button>
+            </div>
+        </form>
     </div>
 </div>
 
@@ -2453,22 +2532,34 @@ function loadingBotaoEditarVenda(formElement) {
             }
             inputNext.value = window.location.pathname + window.location.search;
 
-            if (pedidoId) {
-                var listagem = _capturarListagemVendas();
-                sessionStorage.setItem('pedido_editado_id', pedidoId);
-                sessionStorage.setItem('_vendas_estado_edicao', JSON.stringify({
-                    pedidoId: pedidoId,
-                    allLoaded: !!window._vendasTodosCarregados,
-                    ordenacao: listagem.ordenacao,
-                    filtros: listagem.filtros,
-                    carregarTudo: listagem.carregarTudo,
-                    ts: Date.now()
-                }));
-            }
+            if (pedidoId) _salvarEstadoListagemPedidos([pedidoId]);
         } catch (e) {
             // sessionStorage indisponível ou bloqueado — ignora silenciosamente
         }
     }
+
+    // Um id (edição individual) ou vários (edição em massa). O primeiro é o
+    // fallback de scroll; depois da reordenação a tela vai ao mais alto.
+    function _salvarEstadoListagemPedidos(pedidoIds) {
+        var ids = [];
+        (pedidoIds || []).forEach(function(id) {
+            var texto = String(id || '').trim();
+            if (texto && ids.indexOf(texto) === -1) ids.push(texto);
+        });
+        if (!ids.length) return;
+        var listagem = _capturarListagemVendas();
+        sessionStorage.setItem('pedido_editado_id', ids[0]);
+        sessionStorage.setItem('_vendas_estado_edicao', JSON.stringify({
+            pedidoId: ids[0],
+            pedidoIds: ids,
+            allLoaded: !!window._vendasTodosCarregados,
+            ordenacao: listagem.ordenacao,
+            filtros: listagem.filtros,
+            carregarTudo: listagem.carregarTudo,
+            ts: Date.now()
+        }));
+    }
+    window._salvarEstadoListagemPedidos = _salvarEstadoListagemPedidos;
 
     var form = document.getElementById('form-editar-venda');
     if (form) {
@@ -2909,6 +3000,7 @@ document.addEventListener('DOMContentLoaded', function() {
     var countEl = document.getElementById('bulk-action-count');
     var barCancel = document.getElementById('bulk-action-cancel');
     var barConfirm = document.getElementById('bulk-action-confirm');
+    var barEdit = document.getElementById('bulk-action-edit');
     var modalBackdrop = document.getElementById('modal-bulk-delete-backdrop');
     var modalEl = document.getElementById('modal-bulk-delete');
     var modalMsg = document.getElementById('modal-bulk-delete-msg');
@@ -3020,6 +3112,176 @@ document.addEventListener('DOMContentLoaded', function() {
             }).catch(function() {
                 alert('Erro ao excluir. Tente novamente.');
                 modalOk.disabled = false;
+            });
+        });
+    }
+
+    function coletarSelecaoMassa() {
+        var checks = getRowChecks();
+        var ids = [];
+        var pedidos = [];
+        var vistos = {};
+        var i;
+        for (i = 0; i < checks.length; i++) {
+            if (!checks[i].checked) continue;
+            var tr = checks[i].closest ? checks[i].closest('tr.pedido-resumo') : null;
+            var pedidoId = tr ? (tr.getAttribute('data-pedido-id') || '') : '';
+            if (pedidoId && !vistos[pedidoId]) {
+                vistos[pedidoId] = true;
+                pedidos.push(pedidoId);
+            }
+            var arr = [];
+            try { arr = JSON.parse(checks[i].getAttribute('data-venda-ids') || '[]'); } catch (_) {}
+            var j;
+            for (j = 0; j < arr.length; j++) ids.push(arr[j]);
+        }
+        return { ids: ids, pedidos: pedidos };
+    }
+
+    var modalMassa = document.getElementById('modal-editar-massa-wrap');
+    var formMassa = document.getElementById('form-editar-massa');
+    var subtituloMassa = document.getElementById('modal-editar-massa-subtitulo');
+    var btnSalvarMassa = document.getElementById('btn-salvar-editar-massa');
+    var selecaoMassa = null;
+
+    function fecharModalMassa() {
+        if (modalMassa) {
+            modalMassa.classList.add('hidden');
+            modalMassa.setAttribute('aria-hidden', 'true');
+        }
+        selecaoMassa = null;
+        if (typeof liberarFundo === 'function') liberarFundo();
+    }
+
+    function abrirModalMassa() {
+        var selecao = coletarSelecaoMassa();
+        if (!selecao.ids.length || !modalMassa || !formMassa) {
+            bar.classList.add('hidden');
+            return;
+        }
+        selecaoMassa = selecao;
+        formMassa.reset();
+        var n = selecao.pedidos.length || selecao.ids.length;
+        if (subtituloMassa) {
+            subtituloMassa.textContent = 'Editando ' + n + (n === 1 ? ' pedido selecionado' : ' pedidos selecionados');
+        }
+        modalMassa.classList.remove('hidden');
+        modalMassa.setAttribute('aria-hidden', 'false');
+        if (typeof travarFundo === 'function') travarFundo();
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
+    function avisoMassa(texto) {
+        if (typeof Swal !== 'undefined') {
+            var dark = document.documentElement.classList.contains('dark');
+            Swal.fire({
+                icon: 'info',
+                title: 'Nenhum campo escolhido',
+                text: texto,
+                confirmButtonColor: '#d97706',
+                background: dark ? '#0f172a' : '#FFFFFF',
+                color: dark ? '#F9FAFB' : '#111827',
+                heightAuto: false
+            });
+            return;
+        }
+        alert(texto);
+    }
+
+    function erroMassa(texto) {
+        if (typeof Swal !== 'undefined') {
+            var dark = document.documentElement.classList.contains('dark');
+            Swal.fire({
+                icon: 'error',
+                title: 'Não foi possível salvar',
+                text: texto,
+                confirmButtonColor: '#059669',
+                background: dark ? '#0f172a' : '#FFFFFF',
+                color: dark ? '#F9FAFB' : '#111827',
+                heightAuto: false
+            });
+            return;
+        }
+        alert(texto);
+    }
+
+    function camposPreenchidosMassa() {
+        var campos = {};
+        if (!formMassa) return campos;
+        ['forma_pagamento', 'situacao', 'empresa_faturadora', 'status_entrega'].forEach(function(nome) {
+            var el = formMassa.elements[nome];
+            var valor = el ? String(el.value || '').trim() : '';
+            if (valor) campos[nome] = valor;
+        });
+        var prazo = formMassa.elements.prazo_dias;
+        if (prazo && String(prazo.value).trim() !== '') campos.prazo_dias = String(prazo.value).trim();
+        var venc = formMassa.elements.data_vencimento;
+        if (venc && String(venc.value).trim() !== '') {
+            campos.data_vencimento = String(venc.value).trim();
+            delete campos.prazo_dias;
+        }
+        var lucro = formMassa.elements.lucro_percentual;
+        if (lucro && String(lucro.value).trim() !== '') campos.lucro_percentual = String(lucro.value).trim();
+        return campos;
+    }
+
+    if (barEdit) barEdit.addEventListener('click', abrirModalMassa);
+    if (modalMassa) {
+        modalMassa.querySelectorAll('.modal-editar-massa-fechar').forEach(function(btn) {
+            btn.addEventListener('click', fecharModalMassa);
+        });
+        var overlayMassa = document.getElementById('modal-editar-massa-overlay');
+        if (overlayMassa) overlayMassa.addEventListener('click', fecharModalMassa);
+    }
+    document.addEventListener('keydown', function(e) {
+        if (e.key !== 'Escape' || !modalMassa || modalMassa.classList.contains('hidden')) return;
+        fecharModalMassa();
+    });
+
+    if (formMassa) {
+        formMassa.addEventListener('submit', function(e) {
+            e.preventDefault();
+            if (!selecaoMassa || !selecaoMassa.ids.length) {
+                fecharModalMassa();
+                return;
+            }
+            var campos = camposPreenchidosMassa();
+            if (!Object.keys(campos).length) {
+                avisoMassa('Escolha ao menos um campo para alterar. O que ficar em "Não alterar" não será modificado.');
+                return;
+            }
+            if (btnSalvarMassa) btnSalvarMassa.disabled = true;
+            if (typeof window.mostrarCarregamentoAcao === 'function') window.mostrarCarregamentoAcao(0);
+            var pedidosSalvos = selecaoMassa.pedidos.slice();
+            fetch('{{ url_for("vendas.vendas_editar_massa") }}', {
+                method: 'POST',
+                headers: Object.assign({
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest'
+                }, window.getCsrfHeaders ? window.getCsrfHeaders() : {}),
+                body: JSON.stringify({ ids: selecaoMassa.ids, campos: campos })
+            }).then(function(r) {
+                return r.json().then(function(data) {
+                    return { okHttp: r.ok, data: data };
+                });
+            }).then(function(resp) {
+                var data = resp.data || {};
+                if (!resp.okHttp || data.ok === false) {
+                    if (typeof window.ocultarCarregamentoAcao === 'function') window.ocultarCarregamentoAcao();
+                    if (btnSalvarMassa) btnSalvarMassa.disabled = false;
+                    erroMassa(data.mensagem || 'Não foi possível atualizar os pedidos.');
+                    return;
+                }
+                try {
+                    if (typeof window._salvarEstadoListagemPedidos === 'function') {
+                        window._salvarEstadoListagemPedidos(pedidosSalvos);
+                    }
+                } catch (_) {}
+                window.location.href = window.location.pathname + window.location.search;
+            }).catch(function() {
+                if (typeof window.ocultarCarregamentoAcao === 'function') window.ocultarCarregamentoAcao();
+                if (btnSalvarMassa) btnSalvarMassa.disabled = false;
+                erroMassa('Não foi possível atualizar os pedidos. Tente novamente.');
             });
         });
     }
@@ -5401,12 +5663,63 @@ window.reaplicarOrdenacaoVendas = reaplicarOrdenacaoVendas;
             }
         }
         var filtros = (bruto && bruto.filtros && typeof bruto.filtros === 'object') ? bruto.filtros : null;
+        var pedidoIds = [];
+        if (bruto && Array.isArray(bruto.pedidoIds)) {
+            bruto.pedidoIds.forEach(function(id) {
+                var texto = String(id || '').trim();
+                if (texto && pedidoIds.indexOf(texto) === -1) pedidoIds.push(texto);
+            });
+        }
+        var principal = String(pedidoId || '');
+        if (principal && pedidoIds.indexOf(principal) === -1) pedidoIds.unshift(principal);
+        if (!pedidoIds.length && principal) pedidoIds = [principal];
         return {
-            pedidoId: String(pedidoId),
+            pedidoId: pedidoIds[0] || principal,
+            pedidoIds: pedidoIds,
             ordenacao: ordenacao,
             filtros: filtros,
             carregarTudo: !!(bruto && bruto.carregarTudo) || !!ordenacao || _filtrosExigemCarga(filtros)
         };
+    }
+
+    function _idsDoEstado(estado) {
+        if (!estado) return [];
+        if (estado.pedidoIds && estado.pedidoIds.length) return estado.pedidoIds.slice();
+        return estado.pedidoId ? [String(estado.pedidoId)] : [];
+    }
+
+    function _algumPedidoForaDoDom(ids) {
+        var i;
+        for (i = 0; i < ids.length; i++) {
+            if (!_pedidoNoDom(ids[i])) return true;
+        }
+        return false;
+    }
+
+    function _destacarPedidos(ids) {
+        var ok = false;
+        var i;
+        for (i = 0; i < ids.length; i++) {
+            if (_destacarPedido(ids[i])) ok = true;
+        }
+        return ok;
+    }
+
+    // Depois da ordenação, o "primeiro" é o que ficou mais alto na tela.
+    function _primeiroPedidoNaTela(ids) {
+        var melhorId = null;
+        var melhorTopo = Infinity;
+        var i;
+        for (i = 0; i < ids.length; i++) {
+            var el = _escolherAlvoVisivel(ids[i]);
+            if (!el) continue;
+            var topo = el.getBoundingClientRect().top + (window.pageYOffset || document.documentElement.scrollTop || 0);
+            if (topo < melhorTopo) {
+                melhorTopo = topo;
+                melhorId = ids[i];
+            }
+        }
+        return melhorId || (ids.length ? ids[0] : null);
     }
 
     function _lerEstado() {
@@ -5524,9 +5837,11 @@ window.reaplicarOrdenacaoVendas = reaplicarOrdenacaoVendas;
 
             // Com ordenação ou filtro salvos, os 40 iniciais não bastam:
             // a reordenação precisa do conjunto inteiro antes do destaque.
+            var idsPedido = _idsDoEstado(estado);
             var precisaTudo = !!estado.carregarTudo;
             var cargaAinda = _aindaHaPaginas();
-            if (!opcoes.forcarLimpeza && cargaAinda && (precisaTudo || !_pedidoNoDom(estado.pedidoId))) {
+            var algumFora = _algumPedidoForaDoDom(idsPedido);
+            if (!opcoes.forcarLimpeza && cargaAinda && (precisaTudo || algumFora)) {
                 if (!window._vendasCargaTotalDisparada && typeof window._vendasSolicitarCargaTotal === 'function') {
                     window._vendasCargaTotalDisparada = true;
                     try {
@@ -5540,7 +5855,7 @@ window.reaplicarOrdenacaoVendas = reaplicarOrdenacaoVendas;
                 return;
             }
 
-            if (opcoes.apenasSeEncontrado && !_pedidoNoDom(estado.pedidoId)) {
+            if (opcoes.apenasSeEncontrado && algumFora) {
                 manterOverlay = true;
                 return;
             }
@@ -5549,12 +5864,12 @@ window.reaplicarOrdenacaoVendas = reaplicarOrdenacaoVendas;
             // de procurar a linha, para o scroll cair na posição final.
             _reaplicarListagem(estado);
 
-            if (_destacarPedido(estado.pedidoId)) {
+            if (_destacarPedidos(idsPedido)) {
                 if (_cargaTotalPendente() && !opcoes.forcarLimpeza) {
                     manterOverlay = true;
                     return;
                 }
-                _agendarRolagem(estado.pedidoId, !!opcoes.forcarLimpeza);
+                _agendarRolagem(_primeiroPedidoNaTela(idsPedido), !!opcoes.forcarLimpeza);
                 if (rolagemAgendada) {
                     manterOverlay = true;
                 } else {
