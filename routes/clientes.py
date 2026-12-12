@@ -67,24 +67,83 @@ from services.csv_utils import (
 clientes_bp = Blueprint('clientes', __name__)
 
 
+def _chave_pedido_venda(venda):
+    """Chave de agrupamento do pedido: (data_venda, nf normalizada)."""
+    return (venda.data_venda, (venda.nf or '').strip())
+
+
+def _pedido_financeiro_quitado(linhas):
+    """True se o pedido consolidado já está quitado (PAGO).
+
+    Espelha a regra da listagem de Vendas: todas as filhas financeiras
+    com ``situacao == 'PAGO'`` **ou** a soma de ``valor_pago`` cobre a
+    face do grupo (tolerância de 1 centavo).
+    """
+    financeiras = [
+        v for v in (linhas or [])
+        if str(getattr(v, 'tipo_operacao', 'VENDA') or 'VENDA').strip().upper() != 'PERDA'
+    ]
+    if not financeiras:
+        return False
+    situacoes = [str(v.situacao or '').strip().upper() for v in financeiras]
+    if all(s == 'PAGO' for s in situacoes):
+        return True
+    total_face = sum(
+        Decimal(str(v.calcular_total() or Decimal('0.00'))) for v in financeiras
+    )
+    total_pago = sum(
+        Decimal(str(v.valor_pago or Decimal('0.00'))) for v in financeiras
+    )
+    return total_face > Decimal('0.00') and total_pago >= (total_face - Decimal('0.01'))
+
+
 def _vendas_pendentes_e_total(cliente_id):
     """Retorna (lista de vendas com saldo, total devido Decimal).
 
-    Vendas de fornecedor ``PEDIDO`` não entram: o cliente quita direto
-    com a empresa fornecedora, então não compõem o saldo cobrado daqui.
+    Critério estrito de cobrança:
+      * situação efetiva ``PENDENTE`` ou ``PARCIAL`` (nunca ``PAGO``/``PERDA``);
+      * se o pedido consolidado (cliente + data + NF) já está quitado, nenhuma
+        linha filha entra — evita fantasma quando o pagamento ficou concentrado
+        numa irmã ou ``valor_pago`` dessincronizou.
+      * fornecedor ``PEDIDO`` não entra (recebimento direto na fornecedora).
     """
-    saldo_sql = (Venda.preco_venda * Venda.quantidade_venda) - func.coalesce(Venda.valor_pago, 0)
     nomes_pedido = nomes_fornecedores_pedido()
-    vendas_pendentes = query_tenant(Venda).filter(
+    candidatas = query_tenant(Venda).filter(
         Venda.cliente_id == cliente_id,
         func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA',
         (Venda.preco_venda * Venda.quantidade_venda) > 0,
-        or_(
-            Venda.situacao.in_(['PENDENTE', 'PARCIAL']),
-            saldo_sql > Decimal('0.01'),
-        ),
+        func.upper(func.coalesce(Venda.situacao, '')).in_(['PENDENTE', 'PARCIAL']),
         ~expr_eh_fornecedor_pedido(Venda.empresa_faturadora, nomes_pedido),
-    ).options(joinedload(Venda.produto)).order_by(Venda.data_venda).all()
+    ).options(joinedload(Venda.produto)).order_by(Venda.data_venda, Venda.id).all()
+
+    if not candidatas:
+        return [], Decimal('0.00')
+
+    chaves = {_chave_pedido_venda(v) for v in candidatas}
+    datas = {chave[0] for chave in chaves if chave[0] is not None}
+    irmas = []
+    if datas:
+        irmas = query_tenant(Venda).filter(
+            Venda.cliente_id == cliente_id,
+            func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA',
+            Venda.data_venda.in_(list(datas)),
+        ).all()
+
+    grupos = {}
+    for irma in irmas:
+        chave = _chave_pedido_venda(irma)
+        if chave in chaves:
+            grupos.setdefault(chave, []).append(irma)
+
+    pedidos_quitados = {
+        chave for chave, linhas in grupos.items()
+        if _pedido_financeiro_quitado(linhas)
+    }
+
+    vendas_pendentes = [
+        v for v in candidatas
+        if _chave_pedido_venda(v) not in pedidos_quitados
+    ]
 
     total_devido = sum(
         (
@@ -558,7 +617,6 @@ def detalhes_cliente_ano(cliente_id):
     # exibido ignora essas linhas (recebimento direto da fornecedora).
     # ------------------------------------------------------------------ #
     nomes_pedido = nomes_fornecedores_pedido()
-    saldo_pedido_ignorado = _D('0.00')
     pedidos_dict = {}
     for venda in vendas:
         nf_norm = (venda.nf or '').strip()
@@ -590,14 +648,17 @@ def detalhes_cliente_ano(cliente_id):
         pago_item = _D(str(venda.valor_pago or 0))
         eh_perda_linha = (venda.tipo_operacao or 'VENDA').upper() == 'PERDA'
         eh_pedido_linha = faturadora_eh_pedido(venda.empresa_faturadora, nomes_pedido)
+        sit_linha = (venda.situacao or 'PENDENTE').upper()
         if not eh_perda_linha:
             pedido['linhas_financeiras'] += 1
+            pedido.setdefault('_linhas_fin', []).append(venda)
+            # Saldo cobrável só em linhas ainda abertas (PENDENTE/PARCIAL).
+            # Linha PAGO com valor_pago dessincronizado não entra aqui —
+            # o saneamento de bootstrap corrige o valor_pago legado.
+            linha_aberta = sit_linha in ('PENDENTE', 'PARCIAL')
             if eh_pedido_linha:
                 pedido['linhas_pedido'] += 1
-                saldo_linha = total_item - pago_item
-                if saldo_linha > 0:
-                    saldo_pedido_ignorado += saldo_linha
-            else:
+            elif linha_aberta:
                 saldo_linha = total_item - pago_item
                 if saldo_linha > 0:
                     pedido['saldo_cobravel'] += saldo_linha
@@ -611,13 +672,6 @@ def detalhes_cliente_ano(cliente_id):
         pedido['total_valor'] += total_item
         pedido['total_pago'] += pago_item
 
-        # Situação dominante: PERDA > PENDENTE > PARCIAL > PAGO
-        _prioridade = {'PERDA': 4, 'PENDENTE': 3, 'PARCIAL': 2, 'PAGO': 1}
-        sit_nova = (venda.situacao or 'PENDENTE').upper()
-        sit_atual = pedido['situacao'].upper()
-        if _prioridade.get(sit_nova, 0) > _prioridade.get(sit_atual, 0):
-            pedido['situacao'] = sit_nova
-
     # Serializar Decimals para float
     compras = []
     for pedido in pedidos_dict.values():
@@ -627,18 +681,28 @@ def detalhes_cliente_ano(cliente_id):
             pedido['linhas_financeiras'] > 0
             and pedido['linhas_pedido'] == pedido['linhas_financeiras']
         )
-        if recebimento_direto:
+        # Situação consolidada (mesma regra da listagem de Vendas).
+        if (pedido.get('tipo_operacao') or '').upper() == 'PERDA' and total_v <= 0:
+            situacao_pedido = 'PERDA'
+        elif _pedido_financeiro_quitado(pedido.get('_linhas_fin') or []):
+            situacao_pedido = 'PAGO'
+        elif total_p > 0.01:
+            situacao_pedido = 'PARCIAL'
+        else:
+            situacao_pedido = 'PENDENTE'
+
+        if recebimento_direto or situacao_pedido == 'PAGO':
             saldo = 0.0
         elif pedido['linhas_pedido'] > 0:
             saldo = max(0.0, float(pedido['saldo_cobravel']))
         else:
-            saldo = max(0.0, total_v - total_p)
+            saldo = max(0.0, float(pedido['saldo_cobravel']))
         compras.append({
             'id': pedido['id'],
             'data_venda': pedido['data_venda'],
             'nf': pedido['nf'],
             'empresa_faturadora': pedido['empresa_faturadora'],
-            'situacao': pedido['situacao'],
+            'situacao': situacao_pedido,
             'forma_pagamento': pedido['forma_pagamento'],
             'data_vencimento': pedido['data_vencimento'],
             'tipo_operacao': pedido['tipo_operacao'],
@@ -652,14 +716,11 @@ def detalhes_cliente_ano(cliente_id):
     # ------------------------------------------------------------------ #
     # 5. Resumo anual
     # total_comprado / total_pago seguem o histórico completo.
-    # total_pendente tira o saldo das vendas PEDIDO.
+    # total_pendente = soma dos saldos cobráveis (exclui PEDIDO e PAGO).
     # ------------------------------------------------------------------ #
     total_comprado = sum(c['total_valor'] for c in compras)
     total_pago_ano = sum(c['total_pago'] for c in compras)
-    total_pendente_ano = max(
-        0.0,
-        total_comprado - total_pago_ano - float(saldo_pedido_ignorado),
-    )
+    total_pendente_ano = sum(c['saldo_devedor'] for c in compras)
 
     # ------------------------------------------------------------------ #
     # 6. Dados do cliente
@@ -1094,18 +1155,14 @@ def toggle_ativo_cliente(id: int):
 def extrato_cliente(cliente_id):
     """Extrato de cobrança: vendas com saldo devedor do cliente.
 
-    Critério de inclusão (defensivo, em camadas):
-        1. ``situacao IN ('PENDENTE', 'PARCIAL')`` — caminho normal
-           pós-ressincronização do caixa.
-        2. **OU** ``valor_pago < calcular_total - 0.01`` — captura
-           qualquer venda que esteja marcada como PAGO mas cujo
-           ``valor_pago`` divirja do total (sintoma de desync histórico).
-           Calcula via SQL para evitar carregar todas as vendas e
-           filtrar em Python.
+    Inclui **apenas** vendas com situação efetiva ``PENDENTE`` ou
+    ``PARCIAL``. Vendas ``PAGO``/``PERDA`` ficam de fora mesmo se
+    ``valor_pago`` estiver dessincronizado (isso é corrigido pelo
+    saneamento de bootstrap + rotas que consolidam pagamento).
 
-    Sempre filtra fora vendas de valor zero (perdas/brindes) e do
-    tipo PERDA. Cálculo do total devido usa estritamente
-    ``calcular_total() - valor_pago`` por venda (sem cache).
+    Também exclui linhas filhas de pedido já quitado no agrupamento
+    ``(cliente, data_venda, nf)``. Cálculo do total devido:
+    ``calcular_total() - valor_pago`` por venda.
     """
     cliente = query_tenant(Cliente).filter_by(id=cliente_id).first_or_404()
     vendas_pendentes, total_devido = _vendas_pendentes_e_total(cliente.id)

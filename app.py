@@ -6839,6 +6839,42 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
                 '[bootstrap] Falha ao corrigir boleto Armazém Lacerda NF28416',
                 exc_info=True,
             )
+        # Saneamento único: vendas PAGO com valor_pago nulo/abaixo da face
+        # (legado do badge/CSV/edição que marcava situacao sem quitação).
+        # Inclui casos como JNS NF 12456 — impede fantasma no extrato.
+        try:
+            db.session.execute(text(
+                "CREATE TABLE IF NOT EXISTS schema_meta (chave VARCHAR(120) PRIMARY KEY)"
+            ))
+            db.session.commit()
+            _chave_heal_pago = 'saneamento_valor_pago_situacao_pago_v1'
+            ja_sanou_pago = db.session.execute(
+                text("SELECT 1 FROM schema_meta WHERE chave = :chave"),
+                {'chave': _chave_heal_pago},
+            ).first()
+            if not ja_sanou_pago:
+                resultado_heal_pago = db.session.execute(text(
+                    "UPDATE vendas SET valor_pago = (preco_venda * quantidade_venda) "
+                    "WHERE upper(coalesce(situacao, '')) = 'PAGO' "
+                    "AND upper(coalesce(tipo_operacao, 'VENDA')) != 'PERDA' "
+                    "AND (valor_pago IS NULL OR "
+                    "     valor_pago < (preco_venda * quantidade_venda) - 0.01)"
+                ))
+                db.session.execute(
+                    text("INSERT INTO schema_meta (chave) VALUES (:chave)"),
+                    {'chave': _chave_heal_pago},
+                )
+                db.session.commit()
+                app.logger.info(
+                    'Saneamento: %s venda(s) PAGO com valor_pago dessincronizado '
+                    'corrigida(s).',
+                    getattr(resultado_heal_pago, 'rowcount', 0),
+                )
+        except Exception as e_heal_pago:
+            db.session.rollback()
+            app.logger.error(
+                'Saneamento valor_pago/situacao=PAGO falhou: %s', e_heal_pago
+            )
         # Jhones sempre admin; criar se não existir.
         # IMPORTANTE: NUNCA logar a senha gerada — em produção o log da Render
         # fica acessível via painel e isso é um vazamento. Exigimos que o
@@ -7299,6 +7335,36 @@ def _apagar_lancamentos_caixa_por_vendas(vendas):
     return len(lancamentos)
 
 
+def _garantir_valor_pago_se_pago(venda):
+    """Se a venda está ``PAGO``, garante ``valor_pago >= calcular_total()``.
+
+    Corrige dessincronização clássica (badge/CSV/edição em massa marcou
+    ``situacao='PAGO'`` sem preencher ``valor_pago``). Ignora ``PERDA``.
+    NÃO faz commit — o chamador agrupa a transação.
+
+    Returns:
+        bool: True se ``valor_pago`` foi ajustado.
+    """
+    if venda is None:
+        return False
+    if str(getattr(venda, 'tipo_operacao', '') or '').strip().upper() == 'PERDA':
+        return False
+    situacao = str(getattr(venda, 'situacao', '') or '').strip().upper()
+    if situacao not in ('PAGO', 'CONCLUÍDO'):
+        return False
+    try:
+        valor_total = Decimal(str(venda.calcular_total() or Decimal('0.00')))
+    except Exception:
+        return False
+    valor_pago = Decimal(str(getattr(venda, 'valor_pago', None) or Decimal('0.00')))
+    if valor_pago >= (valor_total - Decimal('0.01')):
+        return False
+    venda.valor_pago = valor_total
+    if situacao == 'CONCLUÍDO':
+        venda.situacao = 'PAGO'
+    return True
+
+
 def _resincronizar_pagamento_venda(venda):
     """Recalcula ``valor_pago`` e ``situacao`` de uma Venda a partir do zero.
 
@@ -7317,6 +7383,7 @@ def _resincronizar_pagamento_venda(venda):
               * ``valor_pago == 0``                       → 'PENDENTE'
               * ``0 < valor_pago < total - 0.01``         → 'PARCIAL'
               * ``valor_pago >= total - 0.01``            → 'PAGO'
+                (e ``valor_pago`` sobe para o total se estiver abaixo)
         4. Preserva ``situacao == 'PERDA'`` (não é tocado por pagamento).
 
     Multi-tenant: a query é filtrada por ``empresa_id`` da própria venda
@@ -7367,6 +7434,10 @@ def _resincronizar_pagamento_venda(venda):
             venda.situacao = 'PARCIAL'
         else:
             venda.situacao = 'PAGO'
+            # Garante coerência situacao↔valor_pago (tolerância de 1 centavo
+            # pode classificar PAGO com valor_pago ligeiramente abaixo da face).
+            if total_pago < valor_total_venda:
+                venda.valor_pago = valor_total_venda
         return True
     except Exception:
         # Não engole o erro silenciosamente: re-levanta para o caller

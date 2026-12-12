@@ -28,6 +28,9 @@ Estas funções são **inerentemente cross-blueprint** — usadas por
   rebaixa. Use em rotas administrativas de recuperação de saldos
   sobre histórico legado (vendas marcadas como PAGO via badge/CSV
   que não geraram lançamento no caixa).
+* ``_garantir_valor_pago_se_pago(venda)`` — se ``situacao == 'PAGO'``
+  e ``valor_pago`` está abaixo da face, sobe ``valor_pago`` para
+  ``calcular_total()``. Use após rotas que consolidam quitação.
 """
 
 from app import (
@@ -36,6 +39,7 @@ from app import (
     _produto_com_lock,
     _resincronizar_pagamento_venda,
     _resincronizar_pagamento_venda_seguro,
+    _garantir_valor_pago_se_pago,
 )
 
 __all__ = [
@@ -44,4 +48,5 @@ __all__ = [
     '_produto_com_lock',
     '_resincronizar_pagamento_venda',
     '_resincronizar_pagamento_venda_seguro',
+    '_garantir_valor_pago_se_pago',
 ]

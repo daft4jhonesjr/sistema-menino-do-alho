@@ -111,6 +111,7 @@ from services.vendas_services import (
     _vendas_do_pedido, _apagar_lancamentos_caixa_por_vendas,
     _produto_com_lock,
     _resincronizar_pagamento_venda,
+    _garantir_valor_pago_se_pago,
 )
 from services.estoque_fifo import alocar_baixa_fifo
 from services.csv_utils import (
@@ -3583,6 +3584,9 @@ def nova_venda():
         db.session.flush()
         # --- INTEGRAÇÃO COM CAIXA (PILOTO AUTOMÁTICO V4) ---
         if venda and tipo_operacao != 'PERDA' and str(venda.situacao or '').strip().upper() in ('PAGO', 'CONCLUÍDO'):
+            for venda_gravada in vendas_gravadas:
+                venda_gravada.situacao = 'PAGO'
+                _garantir_valor_pago_se_pago(venda_gravada)
             lancamentos_existentes = query_tenant(LancamentoCaixa).filter(
                 LancamentoCaixa.descricao.like(f"Venda #{venda.id} -%")
             ).all()
@@ -3590,7 +3594,10 @@ def nova_venda():
                 cliente = query_tenant(Cliente).filter_by(id=venda.cliente_id).first()
                 nome_cliente = cliente.nome_cliente if cliente else "Cliente Avulso"
                 forma_pgto = request.form.get('forma_pagamento', 'Dinheiro') or 'Dinheiro'
-                valor_venda = Decimal(str(venda.calcular_total() or Decimal('0.00')))
+                valor_venda = sum(
+                    Decimal(str(vg.calcular_total() or Decimal('0.00')))
+                    for vg in vendas_gravadas
+                )
                 forma_pgto_upper = str(forma_pgto or '').upper()
                 data_venc = getattr(venda, 'data_vencimento', None)
                 if 'BOLETO' in forma_pgto_upper and data_venc:
@@ -4324,6 +4331,21 @@ def editar_venda(id):
             for v_alvo in vendas_do_pedido_alvo:
                 _resincronizar_pagamento_venda(v_alvo)
 
+            # Pedido marcado PAGO no formulário: o lançamento ancora só no
+            # 1º ID, então o resync acima pode rebaixar irmãs a PENDENTE
+            # com valor_pago=0. Reaplica a quitação em todas as linhas
+            # financeiras e garante valor_pago == face.
+            sit_form = str(situacao_nova or '').strip().upper()
+            if sit_form in ('PAGO', 'CONCLUÍDO') and not eh_perda:
+                for v_alvo in vendas_do_pedido_alvo:
+                    if str(getattr(v_alvo, 'tipo_operacao', 'VENDA') or 'VENDA').upper() == 'PERDA':
+                        continue
+                    v_alvo.situacao = 'PAGO'
+                    _garantir_valor_pago_se_pago(v_alvo)
+            else:
+                for v_alvo in vendas_do_pedido_alvo:
+                    _garantir_valor_pago_se_pago(v_alvo)
+
             db.session.commit()
 
             limpar_cache_dashboard()
@@ -4558,6 +4580,7 @@ def atualizar_status_venda(id_venda):
         v.situacao = novo
         if novo == 'PAGO':
             v.valor_pago = Decimal(str(v.calcular_total() or Decimal('0.00')))
+            _garantir_valor_pago_se_pago(v)
         else:
             v.valor_pago = Decimal('0.00')
     # --- INTEGRAÇÃO COM CAIXA (PILOTO AUTOMÁTICO V4) ---
@@ -4682,6 +4705,7 @@ def atualizar_situacao_rapida(id):
         elif nova_situacao == 'PAGO':
             valor_total = Decimal(str(venda.calcular_total() or Decimal('0.00')))
             venda.valor_pago = valor_total
+            _garantir_valor_pago_se_pago(venda)
             # Cria lançamento no caixa só se ainda não existir um casando
             # ``Venda #N -%``. Evita duplicar quando o usuário alterna o
             # select PAGO → PAGO (idempotência defensiva).
@@ -5963,6 +5987,7 @@ def vendas_editar_massa():
                 item.situacao = nova
                 if nova == 'PAGO':
                     item.valor_pago = Decimal(str(item.calcular_total() or Decimal('0.00')))
+                    _garantir_valor_pago_se_pago(item)
                 elif nova == 'PENDENTE':
                     item.valor_pago = Decimal('0.00')
 
@@ -6267,6 +6292,8 @@ def importar_vendas():
                             forma_pagamento=forma_pagamento_val,
                             empresa_id=empresa_id_atual(),
                         )
+                        if situacao_val == 'PAGO':
+                            venda.valor_pago = Decimal(str(preco_venda)) * Decimal(str(quantidade_venda))
                         db.session.add(venda)
                         produto.estoque_atual -= quantidade_venda
                         db.session.commit()
