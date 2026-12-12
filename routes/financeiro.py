@@ -83,8 +83,9 @@ def _fmt_brl(valor: float) -> str:
 def _soma_vendas_pendentes() -> float:
     """Soma a receber: linhas PENDENTE/PARCIAL com saldo real > 0.01.
 
-    Exclui ``PERDA``, fornecedor ``PEDIDO`` e linhas cuja NF já tem irmã
-    ``PAGO`` (pedido consolidado quitado com filha dessincronizada).
+    Exclui ``PERDA``, fornecedor ``PEDIDO`` e pedidos com NF cuja soma de
+    ``valor_pago`` já cobre a face (quitados de fato). Pedidos ``PARCIAL``
+    com irmã ``PAGO`` isolada continuam entrando pelo saldo remanescente.
     """
     eid = empresa_id_atual()
     saldo = saldo_aberto_expr(Venda)

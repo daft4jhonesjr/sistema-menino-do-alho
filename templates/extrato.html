@@ -87,15 +87,18 @@
                     <td class="py-3 text-gray-500">{{ venda.nf or '-' }}</td>
                     <td class="py-3 font-medium">
                         {{ venda.produto.nome_produto if venda.produto else '-' }}
-                        {% if venda.situacao and venda.situacao|upper == 'PARCIAL' %}
+                        {% set _pago_linha = venda.valor_pago or 0 %}
+                        {% set _saldo_bruto = venda.calcular_total() - _pago_linha %}
+                        {% set _saldo_linha = _saldo_bruto if _saldo_bruto > 0 else 0 %}
+                        {% if _pago_linha and _pago_linha > 0 %}
                         <br>
                         <span class="text-xs text-gray-500" style="font-size: 0.75rem;">
-                            (Valor da Nota: R$ {{ ("{:,.2f}".format(venda.calcular_total())).replace(',', 'X').replace('.', ',').replace('X', '.') }} | Já Pago: R$ {{ ("{:,.2f}".format(venda.valor_pago or 0)).replace(',', 'X').replace('.', ',').replace('X', '.') }})
+                            (Total: R$ {{ ("{:,.2f}".format(venda.calcular_total())).replace(',', 'X').replace('.', ',').replace('X', '.') }} | Já Pago: R$ {{ ("{:,.2f}".format(_pago_linha)).replace(',', 'X').replace('.', ',').replace('X', '.') }} | Saldo: R$ {{ ("{:,.2f}".format(_saldo_linha)).replace(',', 'X').replace('.', ',').replace('X', '.') }})
                         </span>
                         {% endif %}
                     </td>
                     <td class="py-3 text-center">{{ venda.quantidade_venda }}</td>
-                    <td class="py-3 text-right font-medium">R$ {{ ("{:,.2f}".format(venda.calcular_total() - (venda.valor_pago or 0))).replace(',', 'X').replace('.', ',').replace('X', '.') }}</td>
+                    <td class="py-3 text-right font-medium">R$ {{ ("{:,.2f}".format(_saldo_linha)).replace(',', 'X').replace('.', ',').replace('X', '.') }}</td>
                 </tr>
                 {% else %}
                 <tr>

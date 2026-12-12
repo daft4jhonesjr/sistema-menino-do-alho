@@ -699,9 +699,10 @@ def dashboard():
     # KPI 3 e 4: Financeiro - Pendente e Pago.
     # ---------------------------------------------------------------
     # Pendente = SUM(saldo real) das linhas ainda cobráveis:
-    #   situacao PENDENTE/PARCIAL, saldo > 0.01, sem irmã PAGO no
-    #   mesmo pedido (NF), excluindo PERDA. Fornecedor PEDIDO é
-    #   subtraído depois (recebimento direto da fornecedora).
+    #   situacao PENDENTE/PARCIAL, saldo > 0.01; pedido com NF só sai
+    #   se a soma de valor_pago cobre a face (quitado de fato). Uma
+    #   irmã PAGO isolada NÃO oculta saldo de pedidos PARCIAL.
+    #   Exclui PERDA. Fornecedor PEDIDO é subtraído depois.
     # Pago = face das PAGO + valor_pago das PARCIAL.
     nomes_pedido = nomes_fornecedores_pedido()
     eh_pedido_venda = expr_eh_fornecedor_pedido(Venda.empresa_faturadora, nomes_pedido)

@@ -6876,15 +6876,16 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
                 'Saneamento valor_pago/situacao=PAGO falhou: %s', e_heal_pago
             )
         # Saneamento único v2: (a) PENDENTE/PARCIAL já cobertas por
-        # valor_pago → PAGO; (b) irmãs PENDENTE/PARCIAL de pedido com
-        # outra linha PAGO (mesma empresa+cliente+data+NF) → PAGO.
-        # Corrige #1891 JNS NF 12456 no Dashboard/Balanço.
+        # valor_pago da própria linha → PAGO; (b) irmãs de pedido cuja
+        # SOMA de valor_pago já cobre a face do grupo (NF preenchida) → PAGO.
+        # NÃO promove só porque existe uma irmã PAGO — isso apagava saldo
+        # legítimo de pedidos PARCIAL (ex.: PAULO_HIPPER 31/08/2026).
         try:
             db.session.execute(text(
                 "CREATE TABLE IF NOT EXISTS schema_meta (chave VARCHAR(120) PRIMARY KEY)"
             ))
             db.session.commit()
-            _chave_heal_irmas = 'saneamento_irmas_pendente_pedido_pago_v1'
+            _chave_heal_irmas = 'saneamento_irmas_pendente_pedido_pago_v2'
             ja_sanou_irmas = db.session.execute(
                 text("SELECT 1 FROM schema_meta WHERE chave = :chave"),
                 {'chave': _chave_heal_irmas},
@@ -6899,22 +6900,30 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
                     "AND coalesce(valor_pago, 0) >= "
                     "    ((preco_venda * quantidade_venda) - 0.01)"
                 ))
-                # UPDATE correlacionado (SQLite + Postgres): sem alias na
-                # tabela alvo — referencia ``vendas.col`` no EXISTS.
+                # Só propaga quando o pedido inteiro (NF) já está coberto
+                # financeiramente pela soma de valor_pago.
                 resultado_heal_irmas = db.session.execute(text(
                     "UPDATE vendas SET situacao = 'PAGO', "
                     "valor_pago = (preco_venda * quantidade_venda) "
                     "WHERE upper(coalesce(situacao, '')) IN ('PENDENTE', 'PARCIAL') "
                     "AND upper(coalesce(tipo_operacao, 'VENDA')) != 'PERDA' "
                     "AND nf IS NOT NULL AND trim(nf) != '' "
-                    "AND EXISTS ("
-                    "  SELECT 1 FROM vendas AS irma "
+                    "AND ("
+                    "  SELECT coalesce(sum(coalesce(irma.valor_pago, 0)), 0) "
+                    "  FROM vendas AS irma "
                     "  WHERE irma.empresa_id = vendas.empresa_id "
                     "    AND irma.cliente_id = vendas.cliente_id "
                     "    AND irma.data_venda = vendas.data_venda "
                     "    AND irma.nf = vendas.nf "
-                    "    AND irma.id != vendas.id "
-                    "    AND upper(coalesce(irma.situacao, '')) = 'PAGO' "
+                    "    AND upper(coalesce(irma.tipo_operacao, 'VENDA')) != 'PERDA'"
+                    ") >= ("
+                    "  SELECT coalesce(sum(irma.preco_venda * irma.quantidade_venda), 0) "
+                    "         - 0.01 "
+                    "  FROM vendas AS irma "
+                    "  WHERE irma.empresa_id = vendas.empresa_id "
+                    "    AND irma.cliente_id = vendas.cliente_id "
+                    "    AND irma.data_venda = vendas.data_venda "
+                    "    AND irma.nf = vendas.nf "
                     "    AND upper(coalesce(irma.tipo_operacao, 'VENDA')) != 'PERDA'"
                     ")"
                 ))
@@ -6924,8 +6933,8 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
                 )
                 db.session.commit()
                 app.logger.info(
-                    'Saneamento irmãs/quitadas: %s coberta(s) por valor_pago, '
-                    '%s irmã(s) de pedido PAGO corrigida(s).',
+                    'Saneamento irmãs/quitadas v2: %s coberta(s) por valor_pago, '
+                    '%s irmã(s) de pedido quitado por soma corrigida(s).',
                     getattr(resultado_heal_cobertas, 'rowcount', 0),
                     getattr(resultado_heal_irmas, 'rowcount', 0),
                 )
@@ -7460,12 +7469,14 @@ def _promover_venda_se_quitada(venda):
 def _propagar_quitacao_para_irmas(venda):
     """Se o pedido está quitado, marca TODAS as linhas financeiras como ``PAGO``.
 
-    Critérios de quitação do grupo (``empresa_id`` + cliente + data + NF):
-      * qualquer irmã financeira já ``PAGO``; **ou**
-      * soma de ``valor_pago`` cobre a face do pedido (tol. 1 centavo).
+    Critério de quitação do grupo (``empresa_id`` + cliente + data + NF):
+      * soma de ``valor_pago`` cobre a face do pedido (tol. 1 centavo);
+      * **ou** todas as linhas financeiras já estão ``PAGO``.
 
-    Só propaga quando a NF está preenchida (evita agrupar vendas avulsas
-    do mesmo dia). Linhas ``PERDA`` são ignoradas. NÃO faz commit.
+    Uma irmã ``PAGO`` isolada NÃO propaga quitação — pedidos ``PARCIAL``
+    multi-linha mantêm o saldo das linhas ainda abertas. Só propaga quando
+    a NF está preenchida (evita agrupar vendas avulsas do mesmo dia).
+    Linhas ``PERDA`` são ignoradas. NÃO faz commit.
 
     Returns:
         int: quantidade de linhas alteradas.
@@ -7494,7 +7505,7 @@ def _propagar_quitacao_para_irmas(venda):
         _promover_venda_se_quitada(v)
 
     situacoes = [str(v.situacao or '').strip().upper() for v in financeiras]
-    alguma_pago = any(s == 'PAGO' for s in situacoes)
+    todas_pagas = situacoes and all(s == 'PAGO' for s in situacoes)
     total_face = sum(
         Decimal(str(v.calcular_total() or Decimal('0.00'))) for v in financeiras
     )
@@ -7502,7 +7513,7 @@ def _propagar_quitacao_para_irmas(venda):
         Decimal(str(getattr(v, 'valor_pago', None) or Decimal('0.00')))
         for v in financeiras
     )
-    pedido_quitado = alguma_pago or (
+    pedido_quitado = todas_pagas or (
         total_face > Decimal('0.00')
         and total_pago >= (total_face - Decimal('0.01'))
     )
@@ -7692,6 +7703,94 @@ def _resincronizar_pagamento_venda_seguro(venda):
         return True
     except Exception:
         raise
+
+
+# Restaura pedidos PARCIAL indevidamente promovidos a PAGO pelo saneamento
+# v1 (irmã PAGO → todas PAGO). Roda após a definição de
+# ``_resincronizar_pagamento_venda``. Só toca grupos em que o caixa real
+# cobre parcialmente a face (0 < caixa < face), para não rebaixar
+# quitações por badge/CSV sem lançamento (ex.: JNS NF 12456).
+if not os.environ.get('SKIP_DB_BOOTSTRAP'):
+    with app.app_context():
+        try:
+            db.session.execute(text(
+                "CREATE TABLE IF NOT EXISTS schema_meta (chave VARCHAR(120) PRIMARY KEY)"
+            ))
+            db.session.commit()
+            _chave_heal_parcial = 'saneamento_restaurar_parcial_indevido_v1'
+            ja_sanou_parcial = db.session.execute(
+                text("SELECT 1 FROM schema_meta WHERE chave = :chave"),
+                {'chave': _chave_heal_parcial},
+            ).first()
+            if not ja_sanou_parcial:
+                from collections import defaultdict
+
+                candidatas_parcial = (
+                    Venda.query
+                    .filter(
+                        func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA',
+                        (Venda.preco_venda * Venda.quantidade_venda) > 0,
+                    )
+                    .all()
+                )
+                grupos_pedido = defaultdict(list)
+                for v in candidatas_parcial:
+                    nf_norm = str(getattr(v, 'nf', None) or '').strip()
+                    chave = (
+                        getattr(v, 'empresa_id', None),
+                        getattr(v, 'cliente_id', None),
+                        getattr(v, 'data_venda', None),
+                        nf_norm,
+                    )
+                    grupos_pedido[chave].append(v)
+
+                restauradas = 0
+                for _chave, linhas in grupos_pedido.items():
+                    total_face = Decimal('0.00')
+                    total_caixa = Decimal('0.00')
+                    for v in linhas:
+                        face = Decimal(str(v.calcular_total() or Decimal('0.00')))
+                        total_face += face
+                        eid = getattr(v, 'empresa_id', None)
+                        q_cx = LancamentoCaixa.query.filter(
+                            LancamentoCaixa.tipo == 'ENTRADA',
+                            LancamentoCaixa.descricao.like(f"Venda #{v.id} -%"),
+                        )
+                        if eid is not None:
+                            q_cx = q_cx.filter(LancamentoCaixa.empresa_id == eid)
+                        pago_cx = q_cx.with_entities(
+                            func.coalesce(func.sum(LancamentoCaixa.valor), 0)
+                        ).scalar() or 0
+                        total_caixa += Decimal(str(pago_cx))
+
+                    # Pedido genuinamente parcial no caixa: restaurar do zero.
+                    if not (
+                        total_face > Decimal('0.00')
+                        and total_caixa > Decimal('0.01')
+                        and total_caixa < (total_face - Decimal('0.01'))
+                    ):
+                        continue
+
+                    for v in linhas:
+                        if _resincronizar_pagamento_venda(v):
+                            restauradas += 1
+
+                db.session.execute(
+                    text("INSERT INTO schema_meta (chave) VALUES (:chave)"),
+                    {'chave': _chave_heal_parcial},
+                )
+                db.session.commit()
+                app.logger.info(
+                    'Saneamento restaurar PARCIAL: %s linha(s) ressincronizada(s) '
+                    'a partir do caixa.',
+                    restauradas,
+                )
+        except Exception as e_heal_parcial:
+            db.session.rollback()
+            app.logger.error(
+                'Saneamento restaurar PARCIAL indevido falhou: %s',
+                e_heal_parcial,
+            )
 
 
 @app.route('/sw.js')

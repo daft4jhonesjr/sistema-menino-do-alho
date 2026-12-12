@@ -34,8 +34,9 @@ Estas funções são **inerentemente cross-blueprint** — usadas por
 * ``_promover_venda_se_quitada(venda)`` — se ``valor_pago`` cobre a
   face, promove ``situacao`` para ``PAGO``.
 * ``_propagar_quitacao_para_irmas(venda)`` — se o pedido (NF) está
-  quitado / tem irmã ``PAGO``, marca todas as linhas financeiras
-  do grupo como ``PAGO`` com ``valor_pago = face``.
+  quitado de fato (todas ``PAGO`` ou soma ``valor_pago`` cobre a
+  face), marca todas as linhas financeiras do grupo como ``PAGO``
+  com ``valor_pago = face``. Uma irmã ``PAGO`` isolada NÃO propaga.
 """
 
 from app import (

@@ -115,7 +115,7 @@ from services.vendas_services import (
     _propagar_quitacao_para_irmas,
 )
 from services.pendencias_financeiras import (
-    expr_tem_irma_pago,
+    expr_pedido_quitado_por_soma,
     filtros_linha_pendente_cobravel,
     saldo_aberto_expr,
 )
@@ -1560,9 +1560,10 @@ def _agregar_graficos_situacao_e_pendentes(query_factory, eh_pedido_sql):
     eh_parcial = situacao_norm == 'PARCIAL'
     eh_pago = situacao_norm == 'PAGO'
     fatia_aberta = situacao_norm.in_(('PENDENTE', 'PARCIAL'))
-    # Linha com irmã PAGO no mesmo pedido (NF) não entra no a receber.
-    sem_irma_pago = ~expr_tem_irma_pago(Venda)
-    recebivel = and_(filtro_perda, ~eh_pedido_sql, sem_irma_pago, saldo_aberto_expr > 0.01)
+    # Pedido com NF só sai do a receber se a soma de valor_pago cobre a face.
+    # Uma irmã PAGO isolada NÃO oculta saldo de pedidos PARCIAL multi-linha.
+    pedido_nao_quitado = ~expr_pedido_quitado_por_soma(Venda)
+    recebivel = and_(filtro_perda, ~eh_pedido_sql, pedido_nao_quitado, saldo_aberto_expr > 0.01)
     saldo_a_receber = case((recebivel, saldo_aberto_expr), else_=0)
     pago_de_parcial = case(
         (and_(eh_parcial, recebivel), valor_pago_efetivo),

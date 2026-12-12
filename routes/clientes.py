@@ -78,10 +78,13 @@ def _chave_pedido_venda(venda):
 def _pedido_financeiro_quitado(linhas):
     """True se o pedido consolidado já está quitado (PAGO).
 
-    Regras (alinhadas ao Dashboard/Balanço):
-      * qualquer filha financeira ``PAGO`` (NF compartilhada) → quitado;
-      * **ou** todas as filhas ``PAGO``;
-      * **ou** a soma de ``valor_pago`` cobre a face do grupo (tol. 1 centavo).
+    Regras (alinhadas à listagem de Vendas / Dashboard / Balanço):
+      * todas as filhas financeiras ``PAGO``; **ou**
+      * a soma de ``valor_pago`` cobre a face do grupo (tol. 1 centavo).
+
+    Uma irmã ``PAGO`` isolada NÃO quita o pedido — pedidos ``PARCIAL``
+    multi-linha (ex.: uma linha quitada e outras com saldo) continuam em
+    aberto pelo saldo remanescente.
     """
     financeiras = [
         v for v in (linhas or [])
@@ -90,8 +93,6 @@ def _pedido_financeiro_quitado(linhas):
     if not financeiras:
         return False
     situacoes = [str(v.situacao or '').strip().upper() for v in financeiras]
-    if any(s == 'PAGO' for s in situacoes):
-        return True
     if all(s == 'PAGO' for s in situacoes):
         return True
     total_face = sum(
@@ -103,14 +104,24 @@ def _pedido_financeiro_quitado(linhas):
     return total_face > Decimal('0.00') and total_pago >= (total_face - Decimal('0.01'))
 
 
+def _saldo_aberto_venda(venda):
+    """Saldo remanescente da linha (face − valor_pago), nunca negativo."""
+    face = Decimal(str(venda.calcular_total() or Decimal('0.00')))
+    pago = Decimal(str(venda.valor_pago or Decimal('0.00')))
+    saldo = face - pago
+    return saldo if saldo > Decimal('0.00') else Decimal('0.00')
+
+
 def _vendas_pendentes_e_total(cliente_id):
     """Retorna (lista de vendas com saldo, total devido Decimal).
 
-    Critério estrito de cobrança:
+    Critério de cobrança:
       * situação efetiva ``PENDENTE`` ou ``PARCIAL`` (nunca ``PAGO``/``PERDA``);
-      * se o pedido consolidado (cliente + data + NF) já está quitado, nenhuma
-        linha filha entra — evita fantasma quando o pagamento ficou concentrado
-        numa irmã ou ``valor_pago`` dessincronizou.
+      * saldo real da linha ``> 0.01`` (``calcular_total() - valor_pago``);
+      * se o pedido consolidado (cliente + data + NF) está quitado de fato
+        (todas ``PAGO`` ou soma ``valor_pago`` cobre a face), nenhuma linha
+        filha entra — evita fantasma quando o pagamento ficou concentrado
+        numa irmã. Uma irmã ``PAGO`` isolada NÃO exclui as demais com saldo;
       * fornecedor ``PEDIDO`` não entra (recebimento direto na fornecedora).
     """
     nomes_pedido = nomes_fornecedores_pedido()
@@ -121,6 +132,12 @@ def _vendas_pendentes_e_total(cliente_id):
         func.upper(func.coalesce(Venda.situacao, '')).in_(['PENDENTE', 'PARCIAL']),
         ~expr_eh_fornecedor_pedido(Venda.empresa_faturadora, nomes_pedido),
     ).options(joinedload(Venda.produto)).order_by(Venda.data_venda, Venda.id).all()
+
+    # Só linhas com saldo real em aberto entram no extrato.
+    candidatas = [
+        v for v in candidatas
+        if _saldo_aberto_venda(v) > Decimal('0.01')
+    ]
 
     if not candidatas:
         return [], Decimal('0.00')
@@ -152,14 +169,9 @@ def _vendas_pendentes_e_total(cliente_id):
     ]
 
     total_devido = sum(
-        (
-            Decimal(str(v.calcular_total() or Decimal('0.00')))
-            - Decimal(str(v.valor_pago or Decimal('0.00')))
-        )
-        for v in vendas_pendentes
+        (_saldo_aberto_venda(v) for v in vendas_pendentes),
+        Decimal('0.00'),
     )
-    if total_devido < Decimal('0.00'):
-        total_devido = Decimal('0.00')
     return vendas_pendentes, total_devido
 
 
