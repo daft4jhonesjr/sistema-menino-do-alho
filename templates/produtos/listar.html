@@ -1048,86 +1048,6 @@
     </div>
 </div>
 
-<!-- Modal Gerenciar Tipo (criar e editar) -->
-<div id="modalTipo" class="hidden fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" onclick="if(event.target===this){fecharModalTipo();}">
-    <div class="bg-white dark:bg-slate-800 rounded-xl shadow-lg w-full max-w-xl overflow-hidden max-h-[90vh] flex flex-col" onclick="event.stopPropagation()">
-        <div class="flex justify-between items-center px-6 py-4 bg-emerald-700 text-white flex-shrink-0">
-            <h3 class="font-bold text-lg"><span id="modalTipo-titulo">🏷️ Novo Tipo</span></h3>
-            <button type="button" onclick="fecharModalTipo()" class="hover:text-slate-200 text-xl font-bold">✖</button>
-        </div>
-        <form id="formModalTipo" method="POST" class="p-6 space-y-4 overflow-y-auto">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
-            <div>
-                <label class="text-xs font-semibold text-slate-600 dark:text-slate-400">Nome do Tipo *</label>
-                <input type="text" id="modalTipo-nome" name="nome" required placeholder="Ex: CAFE, BACALHAU, EMBALAGEM" class="w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-3 py-2 text-sm focus:border-emerald-500 uppercase">
-                <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Usado para agrupar produtos e definir quais campos aparecem na Entrada.</p>
-            </div>
-
-            <!-- Campo oculto para editar: nome antigo quando modo edit -->
-            <input type="hidden" name="novo_nome" id="modalTipo-novo-nome"/>
-
-            <fieldset class="border border-slate-200 dark:border-slate-700 rounded-lg p-4 space-y-3">
-                <legend class="text-xs font-semibold text-slate-600 dark:text-slate-400 px-2">Campos que este tipo pede</legend>
-
-                <div>
-                    <label class="flex items-start gap-3 cursor-pointer">
-                        <input type="checkbox" name="usa_nacionalidade" id="cfg-usa-nacionalidade" value="1" class="mt-1 h-4 w-4 text-emerald-600 rounded focus:ring-emerald-500" onchange="toggleInputListaTipo('nacionalidades_opcoes')">
-                        <span class="text-sm text-slate-700 dark:text-slate-300">
-                            <strong>Pede Nacionalidade?</strong>
-                            <span class="block text-xs text-slate-500 dark:text-slate-400">Ex.: ALHO, CAFÉ, BACALHAU (nacional/importado).</span>
-                        </span>
-                    </label>
-                    <div id="wrap-nacionalidades_opcoes" class="mt-2 ml-7 hidden">
-                        <label class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Opções (separadas por vírgula) *</label>
-                        <input type="text" name="nacionalidades_opcoes" id="cfg-nacionalidades-opcoes" placeholder="Ex: ARGENTINO, NACIONAL, CHINES, EGÍPCIO" class="w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-3 py-2 text-sm focus:border-emerald-500">
-                    </div>
-                </div>
-
-                <label class="flex items-start gap-3 cursor-pointer">
-                    <input type="checkbox" name="usa_caminhoneiro" id="cfg-usa-caminhoneiro" value="1" class="mt-1 h-4 w-4 text-emerald-600 rounded focus:ring-emerald-500">
-                    <span class="text-sm text-slate-700 dark:text-slate-300">
-                        <strong>Pede Caminhoneiro?</strong>
-                        <span class="block text-xs text-slate-500 dark:text-slate-400">Ex.: ALHO (quem trouxe o carregamento).</span>
-                    </span>
-                </label>
-
-                <div>
-                    <label class="flex items-start gap-3 cursor-pointer">
-                        <input type="checkbox" name="usa_tamanho" id="cfg-usa-tamanho" value="1" class="mt-1 h-4 w-4 text-emerald-600 rounded focus:ring-emerald-500" onchange="toggleInputListaTipo('tamanhos_opcoes')">
-                        <span class="text-sm text-slate-700 dark:text-slate-300">
-                            <strong>Pede Tamanho?</strong>
-                            <span class="block text-xs text-slate-500 dark:text-slate-400">Ex.: 4-10 (ALHO), P/M/G (SACOLA), 7/9-DESFIADO (BACALHAU).</span>
-                        </span>
-                    </label>
-                    <div id="wrap-tamanhos_opcoes" class="mt-2 ml-7 hidden">
-                        <label class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Opções (separadas por vírgula) *</label>
-                        <input type="text" name="tamanhos_opcoes" id="cfg-tamanhos-opcoes" placeholder="Ex: 4,5,6,7,8,9,10  ou  P,M,G,S/N" class="w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-3 py-2 text-sm focus:border-emerald-500">
-                    </div>
-                </div>
-
-                <div>
-                    <label class="flex items-start gap-3 cursor-pointer">
-                        <input type="checkbox" name="usa_marca" id="cfg-usa-marca" value="1" class="mt-1 h-4 w-4 text-emerald-600 rounded focus:ring-emerald-500" onchange="toggleInputListaTipo('marcas_opcoes')">
-                        <span class="text-sm text-slate-700 dark:text-slate-300">
-                            <strong>Pede Marca?</strong>
-                            <span class="block text-xs text-slate-500 dark:text-slate-400">Deixe em branco para permitir marca livre; preencha para restringir.</span>
-                        </span>
-                    </label>
-                    <div id="wrap-marcas_opcoes" class="mt-2 ml-7 hidden">
-                        <label class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Opções (separadas por vírgula — opcional)</label>
-                        <input type="text" name="marcas_opcoes" id="cfg-marcas-opcoes" placeholder="Ex: SOPACK,DESTAK (vazio = marca livre)" class="w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-3 py-2 text-sm focus:border-emerald-500">
-                    </div>
-                </div>
-            </fieldset>
-
-            <div class="flex justify-end gap-3 pt-2 border-t border-slate-100 dark:border-slate-700">
-                <button type="button" onclick="fecharModalTipo()" class="px-4 py-2 bg-slate-200 text-slate-700 rounded-md text-sm font-semibold hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-200">Cancelar</button>
-                <button type="submit" class="px-4 py-2 bg-emerald-700 text-white rounded-md text-sm font-semibold hover:bg-emerald-800">✓ Salvar</button>
-            </div>
-        </form>
-    </div>
-</div>
-
 <script>
 // Config de atributos por tipo (id -> { usa_nacionalidade, tamanhos_opcoes, ... })
 // Fonte de verdade dos formulários dinâmicos.
@@ -3662,6 +3582,86 @@ function resetarLarguraColunas() {
 {% endblock %}
 
 {% block modals %}
+<!-- Modal Gerenciar Tipo (criar e editar): fora do <main> e acima da gaveta z-[9999] -->
+<div id="modalTipo" class="hidden fixed inset-0 z-[10000] flex items-center justify-center bg-black/50 p-4" onclick="if(event.target===this){fecharModalTipo();}">
+    <div class="bg-white dark:bg-slate-800 rounded-xl shadow-lg w-full max-w-xl overflow-hidden max-h-[90vh] flex flex-col" onclick="event.stopPropagation()">
+        <div class="flex justify-between items-center px-6 py-4 bg-emerald-700 text-white flex-shrink-0">
+            <h3 class="font-bold text-lg"><span id="modalTipo-titulo">🏷️ Novo Tipo</span></h3>
+            <button type="button" onclick="fecharModalTipo()" class="hover:text-slate-200 text-xl font-bold">✖</button>
+        </div>
+        <form id="formModalTipo" method="POST" class="p-6 space-y-4 overflow-y-auto">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+            <div>
+                <label class="text-xs font-semibold text-slate-600 dark:text-slate-400">Nome do Tipo *</label>
+                <input type="text" id="modalTipo-nome" name="nome" required placeholder="Ex: CAFE, BACALHAU, EMBALAGEM" class="w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-3 py-2 text-sm focus:border-emerald-500 uppercase">
+                <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Usado para agrupar produtos e definir quais campos aparecem na Entrada.</p>
+            </div>
+
+            <!-- Campo oculto para editar: nome antigo quando modo edit -->
+            <input type="hidden" name="novo_nome" id="modalTipo-novo-nome"/>
+
+            <fieldset class="border border-slate-200 dark:border-slate-700 rounded-lg p-4 space-y-3">
+                <legend class="text-xs font-semibold text-slate-600 dark:text-slate-400 px-2">Campos que este tipo pede</legend>
+
+                <div>
+                    <label class="flex items-start gap-3 cursor-pointer">
+                        <input type="checkbox" name="usa_nacionalidade" id="cfg-usa-nacionalidade" value="1" class="mt-1 h-4 w-4 text-emerald-600 rounded focus:ring-emerald-500" onchange="toggleInputListaTipo('nacionalidades_opcoes')">
+                        <span class="text-sm text-slate-700 dark:text-slate-300">
+                            <strong>Pede Nacionalidade?</strong>
+                            <span class="block text-xs text-slate-500 dark:text-slate-400">Ex.: ALHO, CAFÉ, BACALHAU (nacional/importado).</span>
+                        </span>
+                    </label>
+                    <div id="wrap-nacionalidades_opcoes" class="mt-2 ml-7 hidden">
+                        <label class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Opções (separadas por vírgula) *</label>
+                        <input type="text" name="nacionalidades_opcoes" id="cfg-nacionalidades-opcoes" placeholder="Ex: ARGENTINO, NACIONAL, CHINES, EGÍPCIO" class="w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-3 py-2 text-sm focus:border-emerald-500">
+                    </div>
+                </div>
+
+                <label class="flex items-start gap-3 cursor-pointer">
+                    <input type="checkbox" name="usa_caminhoneiro" id="cfg-usa-caminhoneiro" value="1" class="mt-1 h-4 w-4 text-emerald-600 rounded focus:ring-emerald-500">
+                    <span class="text-sm text-slate-700 dark:text-slate-300">
+                        <strong>Pede Caminhoneiro?</strong>
+                        <span class="block text-xs text-slate-500 dark:text-slate-400">Ex.: ALHO (quem trouxe o carregamento).</span>
+                    </span>
+                </label>
+
+                <div>
+                    <label class="flex items-start gap-3 cursor-pointer">
+                        <input type="checkbox" name="usa_tamanho" id="cfg-usa-tamanho" value="1" class="mt-1 h-4 w-4 text-emerald-600 rounded focus:ring-emerald-500" onchange="toggleInputListaTipo('tamanhos_opcoes')">
+                        <span class="text-sm text-slate-700 dark:text-slate-300">
+                            <strong>Pede Tamanho?</strong>
+                            <span class="block text-xs text-slate-500 dark:text-slate-400">Ex.: 4-10 (ALHO), P/M/G (SACOLA), 7/9-DESFIADO (BACALHAU).</span>
+                        </span>
+                    </label>
+                    <div id="wrap-tamanhos_opcoes" class="mt-2 ml-7 hidden">
+                        <label class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Opções (separadas por vírgula) *</label>
+                        <input type="text" name="tamanhos_opcoes" id="cfg-tamanhos-opcoes" placeholder="Ex: 4,5,6,7,8,9,10  ou  P,M,G,S/N" class="w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-3 py-2 text-sm focus:border-emerald-500">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="flex items-start gap-3 cursor-pointer">
+                        <input type="checkbox" name="usa_marca" id="cfg-usa-marca" value="1" class="mt-1 h-4 w-4 text-emerald-600 rounded focus:ring-emerald-500" onchange="toggleInputListaTipo('marcas_opcoes')">
+                        <span class="text-sm text-slate-700 dark:text-slate-300">
+                            <strong>Pede Marca?</strong>
+                            <span class="block text-xs text-slate-500 dark:text-slate-400">Deixe em branco para permitir marca livre; preencha para restringir.</span>
+                        </span>
+                    </label>
+                    <div id="wrap-marcas_opcoes" class="mt-2 ml-7 hidden">
+                        <label class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Opções (separadas por vírgula — opcional)</label>
+                        <input type="text" name="marcas_opcoes" id="cfg-marcas-opcoes" placeholder="Ex: SOPACK,DESTAK (vazio = marca livre)" class="w-full rounded-md border border-slate-300 dark:border-slate-600 dark:bg-slate-700 dark:text-white px-3 py-2 text-sm focus:border-emerald-500">
+                    </div>
+                </div>
+            </fieldset>
+
+            <div class="flex justify-end gap-3 pt-2 border-t border-slate-100 dark:border-slate-700">
+                <button type="button" onclick="fecharModalTipo()" class="px-4 py-2 bg-slate-200 text-slate-700 rounded-md text-sm font-semibold hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-200">Cancelar</button>
+                <button type="submit" class="px-4 py-2 bg-emerald-700 text-white rounded-md text-sm font-semibold hover:bg-emerald-800">✓ Salvar</button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <!-- Modal Novo Fornecedor: fora do <main> (animação com transform) e da gaveta z-[9999] -->
 <div id="modal-novo-fornecedor" class="hidden fixed inset-0 z-[10000] flex items-center justify-center bg-black/50 p-4" onclick="if(event.target===this){fecharModalNovoFornecedor();}">
     <div class="bg-white dark:bg-slate-800 rounded-xl shadow-lg w-full max-w-lg overflow-hidden" onclick="event.stopPropagation()">
