@@ -49,6 +49,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1443,31 +1444,66 @@ def _resolver_tipo_filtro_vendas():
     return tipo_filtro
 
 
+def normalizar_texto_busca(texto):
+    """Normaliza texto para busca simétrica (acentos, _, ., -, espaços)."""
+    if not texto:
+        return ''
+    texto = unicodedata.normalize('NFKD', str(texto))
+    texto = ''.join(c for c in texto if not unicodedata.combining(c))
+    texto = texto.lower()
+    # Underscore, ponto, hífen e espaços viram um único espaço nos dois lados.
+    texto = re.sub(r'[_\.\-\s]+', ' ', texto).strip()
+    return texto
+
+
+def _score_relevancia_busca_cliente(termo_norm, nome_norm, razao_norm):
+    """Retorna score (menor = mais relevante) ou None se não casa."""
+    palavras_busca = termo_norm.split()
+    if not palavras_busca:
+        return None
+    if not all(p in nome_norm or p in razao_norm for p in palavras_busca):
+        return None
+    if nome_norm.startswith(termo_norm):
+        return 0
+    if any(palavra.startswith(termo_norm) for palavra in nome_norm.split()):
+        return 1
+    if termo_norm in nome_norm:
+        return 2
+    return 3
+
+
 @vendas_bp.route('/api/clientes/buscar', methods=['GET'])
 def buscar_clientes_vendas():
     """Autocomplete de clientes da empresa logada para o filtro de /vendas.
 
-    ``?q=`` casa com nome ou razão social (ILIKE, até 20, ordem alfabética).
+    ``?q=`` casa com nome ou razão social (normalização simétrica, até 20,
+    ordenado por relevância — quem começa com o termo vem primeiro).
     """
     q = (request.args.get('q') or '').strip()
-    if len(q) < 1:
-        return jsonify({'clientes': []})
     if len(q) > 80:
         q = q[:80]
-    termo = q.replace('\\', '').replace('%', '').replace('_', '')
-    if not termo:
+    termo_norm = normalizar_texto_busca(q)
+    if not termo_norm:
         return jsonify({'clientes': []})
-    like = f'%{termo}%'
-    rows = (
+
+    # Filtra/pontua em Python para tratar _, acentos etc. sem LIKE com wildcards.
+    clientes = (
         query_tenant(Cliente)
-        .filter(or_(
-            Cliente.nome_cliente.ilike(like),
-            Cliente.razao_social.ilike(like),
-        ))
-        .order_by(Cliente.nome_cliente.asc(), Cliente.id.asc())
-        .limit(20)
+        .filter(Cliente.ativo.is_(True))
         .all()
     )
+
+    resultados = []
+    for c in clientes:
+        nome_norm = normalizar_texto_busca(c.nome_cliente)
+        razao_norm = normalizar_texto_busca(c.razao_social)
+        score = _score_relevancia_busca_cliente(termo_norm, nome_norm, razao_norm)
+        if score is None:
+            continue
+        resultados.append((score, nome_norm, c))
+
+    resultados.sort(key=lambda item: (item[0], item[1], item[2].id))
+    top = resultados[:20]
     return jsonify({
         'clientes': [
             {
@@ -1475,7 +1511,7 @@ def buscar_clientes_vendas():
                 'nome': c.nome_cliente or '',
                 'razao': (c.razao_social or '').strip(),
             }
-            for c in rows
+            for _, _, c in top
         ]
     })
 

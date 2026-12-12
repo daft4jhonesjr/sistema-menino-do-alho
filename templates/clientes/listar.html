@@ -1491,13 +1491,15 @@ document.addEventListener('DOMContentLoaded', function() {
     // Variável para armazenar o timeout do debounce
     var timeout = null;
     
-    // Função para normalizar texto (remove acentos e converte para minúsculas)
+    // Função para normalizar texto (acentos, underscore, ponto, hífen, espaços)
     function normalizarTexto(texto) {
         if (!texto) return '';
-        return texto
-            .toLowerCase()
+        return String(texto)
             .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '');
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/[_\.\-\s]+/g, ' ')
+            .trim();
     }
     
     // Função que executa a busca

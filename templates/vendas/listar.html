@@ -1192,11 +1192,53 @@
     var lista = document.getElementById('busca-cliente-lista');
     var btn = document.getElementById('busca-cliente-btn');
     var limpar = document.getElementById('busca-cliente-limpar');
+    var container = document.getElementById('busca-cliente-vendas');
     if (!input || !hidden || !lista || !btn) return;
 
     var timer = null;
     var ctrl = null;
     var urlBusca = {{ url_for('vendas.buscar_clientes_vendas')|tojson }};
+
+    function normalizarTextoBusca(texto) {
+        if (!texto) return '';
+        return String(texto)
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/[_\.\-\s]+/g, ' ')
+            .trim();
+    }
+
+    function scoreRelevancia(termoNorm, nomeNorm, razaoNorm) {
+        var palavras = termoNorm.split(/\s+/).filter(Boolean);
+        if (!palavras.length) return null;
+        if (!palavras.every(function(p) {
+            return nomeNorm.indexOf(p) !== -1 || razaoNorm.indexOf(p) !== -1;
+        })) return null;
+        if (nomeNorm.indexOf(termoNorm) === 0) return 0;
+        if (nomeNorm.split(/\s+/).some(function(p) { return p.indexOf(termoNorm) === 0; })) return 1;
+        if (nomeNorm.indexOf(termoNorm) !== -1) return 2;
+        return 3;
+    }
+
+    function ordenarPorRelevancia(clientes, termo) {
+        var termoNorm = normalizarTextoBusca(termo);
+        if (!termoNorm) return clientes.slice();
+        return clientes.slice().sort(function(a, b) {
+            var na = normalizarTextoBusca(a.nome);
+            var ra = normalizarTextoBusca(a.razao);
+            var nb = normalizarTextoBusca(b.nome);
+            var rb = normalizarTextoBusca(b.razao);
+            var sa = scoreRelevancia(termoNorm, na, ra);
+            var sb = scoreRelevancia(termoNorm, nb, rb);
+            if (sa === null) sa = 99;
+            if (sb === null) sb = 99;
+            if (sa !== sb) return sa - sb;
+            if (na < nb) return -1;
+            if (na > nb) return 1;
+            return 0;
+        });
+    }
 
     function fecharLista() {
         lista.classList.add('hidden');
@@ -1209,9 +1251,26 @@
         fecharLista();
     }
 
-    function render(clientes) {
+    function render(clientes, termo) {
         lista.innerHTML = '';
-        if (!clientes.length) {
+        var ordenados = ordenarPorRelevancia(clientes || [], termo || input.value || '');
+
+        var cabecalho = document.createElement('div');
+        cabecalho.className = 'sticky top-0 z-10 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/90';
+        var titulo = document.createElement('span');
+        titulo.className = 'text-xs font-medium text-gray-500 dark:text-gray-400';
+        titulo.textContent = ordenados.length ? (ordenados.length + ' resultado' + (ordenados.length === 1 ? '' : 's')) : 'Sem resultados';
+        cabecalho.appendChild(titulo);
+        var btnFechar = document.createElement('button');
+        btnFechar.type = 'button';
+        btnFechar.className = 'text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline px-1 py-0.5';
+        btnFechar.textContent = 'Fechar';
+        btnFechar.addEventListener('mousedown', function(ev) { ev.preventDefault(); fecharLista(); });
+        btnFechar.addEventListener('touchstart', function(ev) { ev.preventDefault(); fecharLista(); }, { passive: false });
+        cabecalho.appendChild(btnFechar);
+        lista.appendChild(cabecalho);
+
+        if (!ordenados.length) {
             var vazio = document.createElement('div');
             vazio.className = 'px-3 py-2 text-sm text-gray-500 dark:text-gray-400 bg-white dark:bg-gray-800';
             vazio.textContent = 'Nenhum cliente encontrado';
@@ -1219,7 +1278,7 @@
             lista.classList.remove('hidden');
             return;
         }
-        clientes.forEach(function(c) {
+        ordenados.forEach(function(c) {
             var item = document.createElement('button');
             item.type = 'button';
             item.className = 'w-full text-left px-3 py-2 text-sm bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 hover:bg-emerald-50 dark:hover:bg-emerald-900/40 border-b border-gray-100 dark:border-gray-700 last:border-b-0';
@@ -1262,7 +1321,7 @@
             return r.json();
         }).then(function(data) {
             if ((input.value || '').trim() !== pedido) return;
-            render((data && data.clientes) || []);
+            render((data && data.clientes) || [], pedido);
         }).catch(function(err) {
             if (err && err.name === 'AbortError') return;
             fecharLista();
@@ -1284,10 +1343,12 @@
         }
     });
 
-    input.addEventListener('blur', function() {
-        setTimeout(function() {
-            if (!lista.contains(document.activeElement)) fecharLista();
-        }, 180);
+    // Não fecha no blur: no celular o teclado virtual dispara blur ao fechar.
+    // Fecha só ao selecionar, tocar fora do container ou no botão Fechar.
+    document.addEventListener('pointerdown', function(ev) {
+        if (lista.classList.contains('hidden')) return;
+        if (container && container.contains(ev.target)) return;
+        fecharLista();
     });
 
     function montarUrl(comCliente) {
@@ -4812,6 +4873,31 @@ document.addEventListener('DOMContentLoaded', function() {
             maxOptions: null,
             dropdownParent: 'body',
             dropdownClass: 'vendas-cliente-dropdown',
+            // Mesma normalização/relevância da API /api/clientes/buscar:
+            // prioriza quem começa com o termo e trata _ . - como espaço.
+            score: function(search) {
+                var termoNorm = String(search || '')
+                    .normalize('NFD')
+                    .replace(/[\u0300-\u036f]/g, '')
+                    .toLowerCase()
+                    .replace(/[_\.\-\s]+/g, ' ')
+                    .trim();
+                return function(item) {
+                    var texto = String((item && (item.text || item.value)) || '')
+                        .normalize('NFD')
+                        .replace(/[\u0300-\u036f]/g, '')
+                        .toLowerCase()
+                        .replace(/[_\.\-\s]+/g, ' ')
+                        .trim();
+                    if (!termoNorm) return 0;
+                    var palavras = termoNorm.split(/\s+/).filter(Boolean);
+                    if (!palavras.every(function(p) { return texto.indexOf(p) !== -1; })) return 0;
+                    if (texto.indexOf(termoNorm) === 0) return 4;
+                    if (texto.split(/\s+/).some(function(p) { return p.indexOf(termoNorm) === 0; })) return 3;
+                    if (texto.indexOf(termoNorm) !== -1) return 2;
+                    return 1;
+                };
+            },
             render: {
                 no_results: function(data, escape) {
                     return '<div class="no-results">Cliente não encontrado</div>';
@@ -4976,14 +5062,13 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
             }
             
-            // Função auxiliar: normalizar string (lowercase, remove acentos, espaços extras, pontuação)
+            // Mesma normalização da busca de clientes (_, ., - e espaços equivalentes)
             function normalizar(str) {
                 if (!str) return '';
-                return str
+                return String(str)
+                    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
                     .toLowerCase()
-                    .normalize('NFD').replace(/[\u0300-\u036f]/g, '') // Remove acentos
-                    .replace(/[^\w\s]/g, '') // Remove pontuação
-                    .replace(/\s+/g, ' ') // Normaliza espaços
+                    .replace(/[_\.\-\s]+/g, ' ')
                     .trim();
             }
             
