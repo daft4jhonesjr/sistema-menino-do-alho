@@ -8730,6 +8730,11 @@ window.uploadManualNF = async function(id, inputElement) {
     if (!id || !inputElement || !inputElement.files || !inputElement.files.length) return;
 
     var arquivo = inputElement.files[0];
+    var tipoDoc = '';
+    if (inputElement && inputElement.getAttribute) {
+        tipoDoc = String(inputElement.getAttribute('data-tipo-documento') || '').toLowerCase();
+    }
+    if (tipoDoc !== 'nf' && tipoDoc !== 'boleto') tipoDoc = '';
 
     // Validação client-side
     if (!arquivo.name.toLowerCase().endsWith('.pdf')) {
@@ -8747,10 +8752,11 @@ window.uploadManualNF = async function(id, inputElement) {
     }
 
     // Loading
+    var rotuloEnvio = tipoDoc === 'boleto' ? 'o boleto' : (tipoDoc === 'nf' ? 'a nota fiscal' : 'o PDF');
     if (typeof Swal !== 'undefined') {
         Swal.fire(Object.assign(window._swalInboxTheme ? window._swalInboxTheme() : {}, {
             title: 'Enviando arquivo...',
-            text: 'Aguarde enquanto o PDF é enviado e vinculado ao pedido.',
+            text: 'Aguarde enquanto ' + rotuloEnvio + ' é enviado e vinculado ao pedido.',
             allowOutsideClick: false,
             allowEscapeKey: false,
             didOpen: function() { Swal.showLoading(); }
@@ -8759,6 +8765,7 @@ window.uploadManualNF = async function(id, inputElement) {
 
     var formData = new FormData();
     formData.append('file', arquivo);
+    if (tipoDoc) formData.append('tipo_documento', tipoDoc);
 
     // Incluir CSRF token se disponível
     var csrfToken = (window.getCsrfHeaders ? window.getCsrfHeaders()['X-CSRFToken'] : null)

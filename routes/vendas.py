@@ -5173,14 +5173,35 @@ def clonar_documentos_por_nf(id):
     })
 
 
+_NF_NUMERO_VAZIO = frozenset({'', '-', 'none', 'null', '0', '0.0', 'n/a', 's/n'})
+
+
+def _nf_numero_vazio(valor) -> bool:
+    return str(valor or '').strip().lower() in _NF_NUMERO_VAZIO
+
+
+def _tipo_declarado_upload_manual(tipo_documento):
+    """``nf`` ou ``boleto`` fixam o tipo declarado; vazio segue o classificador."""
+    bruto = str(tipo_documento or '').strip().lower().replace('-', '_').replace(' ', '_')
+    if bruto in ('nf', 'nota', 'nota_fiscal', 'nfe', 'danfe'):
+        return 'NOTA_FISCAL'
+    if bruto in ('boleto', 'boletos'):
+        return 'BOLETO'
+    return None
+
+
 @vendas_bp.route('/api/vendas/<int:id>/upload_manual_nf', methods=['POST'])
 def upload_manual_nf(id):
-    """Recebe um PDF na linha da venda e decide o ícone pelo conteúdo.
+    """Recebe um PDF na linha da venda e grava na coluna do tipo confirmado.
 
-    A mesma classificação dos documentos recebidos pelo bot escolhe a coluna:
-    boleto grava ``caminho_boleto`` (com vencimento e prazo); nota fiscal
-    grava ``caminho_nf``. Layout não reconhecido continua como nota fiscal,
-    que é o papel deste botão quando o OCR não identifica o DANFE.
+    ``tipo_documento=nf`` ou ``boleto`` (botão específico) entra como tipo
+    declarado: evidência forte do PDF ainda corrige a coluna, e sem evidência
+    forte vale o botão clicado. Sem o parâmetro, o classificador decide e
+    prioriza boleto antes de DANFE. Layout não reconhecido continua como NF.
+
+    Boleto atualiza ``caminho_boleto``, ``data_vencimento`` e ``prazo_dias``.
+    Nota fiscal atualiza ``caminho_nf`` e, se a venda estiver sem número,
+    preenche ``venda.nf`` com o valor lido no PDF.
     """
     from app import _gravar_caminhos_documento, _processar_pdf, _resolver_tipo_vinculo
 
@@ -5195,6 +5216,8 @@ def upload_manual_nf(id):
     nome_original = secure_filename(arquivo.filename or '')
     if not nome_original.lower().endswith('.pdf'):
         return jsonify({'status': 'error', 'mensagem': 'Apenas arquivos PDF são aceitos.'}), 400
+
+    tipo_declarado = _tipo_declarado_upload_manual(request.form.get('tipo_documento'))
 
     # ── Montar caminho de destino ──────────────────────────────────────────
     import shutil
@@ -5215,7 +5238,7 @@ def upload_manual_nf(id):
 
     tipo_final, motivo_tipo = _resolver_tipo_vinculo(
         caminho=caminho_absoluto,
-        tipo_declarado='NOTA_FISCAL',
+        tipo_declarado=tipo_declarado,
         nome_arquivo=nome_final,
         origem='upload_manual_nf',
     )
@@ -5237,16 +5260,21 @@ def upload_manual_nf(id):
             subpasta = 'notas_fiscais'
     caminho_relativo = os.path.join('documentos_entrada', subpasta, nome_final)
 
-    data_vencimento = None
-    if tipo_final == 'BOLETO':
-        try:
-            dados_pdf = _processar_pdf(caminho_absoluto, 'BOLETO') or {}
-            data_vencimento = dados_pdf.get('data_vencimento')
-        except Exception as exc_pdf:
-            current_app.logger.warning(
-                '[upload_manual_nf] Falha ao ler vencimento do boleto: %s',
-                exc_pdf,
-            )
+    dados_pdf = {}
+    try:
+        dados_pdf = _processar_pdf(caminho_absoluto, tipo_final) or {}
+    except Exception as exc_pdf:
+        current_app.logger.warning(
+            '[upload_manual_nf] Falha ao ler o PDF (%s): %s',
+            tipo_final,
+            exc_pdf,
+        )
+    if not isinstance(dados_pdf, dict):
+        dados_pdf = {}
+    data_vencimento = dados_pdf.get('data_vencimento') if tipo_final == 'BOLETO' else None
+    numero_nf_ocr = str(dados_pdf.get('numero_nf') or '').strip()
+    if _nf_numero_vazio(numero_nf_ocr) or len(numero_nf_ocr) > 50:
+        numero_nf_ocr = None
 
     # ── Upload opcional para Cloudinary ───────────────────────────────────
     url_nuvem = None
@@ -5276,19 +5304,27 @@ def upload_manual_nf(id):
 
     # ── Persistir Documento e vincular ao pedido ───────────────────────────
     try:
-        vendas_pedido = _vendas_do_pedido(venda)
+        vendas_pedido = _vendas_do_pedido(venda) or [venda]
 
         empresa_id = getattr(venda, 'empresa_id', None)
         usuario_id = current_user.id if current_user.is_authenticated else None
 
-        nf_venda = (getattr(venda, 'nf', None) or '').strip() or None
+        nf_preenchida_agora = None
+        if tipo_final == 'NOTA_FISCAL' and numero_nf_ocr:
+            for vv in vendas_pedido:
+                if _nf_numero_vazio(getattr(vv, 'nf', None)):
+                    vv.nf = numero_nf_ocr
+                    nf_preenchida_agora = numero_nf_ocr
+
+        nf_venda = None if _nf_numero_vazio(getattr(venda, 'nf', None)) else str(venda.nf).strip()
+        nf_documento = nf_venda or numero_nf_ocr
         documento = Documento(
             caminho_arquivo=caminho_relativo,
             url_arquivo=url_nuvem,
             public_id=public_id_nuvem,
             tipo=tipo_final,
-            numero_nf=nf_venda,
-            nf_extraida=nf_venda,
+            numero_nf=nf_documento,
+            nf_extraida=numero_nf_ocr or nf_documento,
             data_vencimento=data_vencimento if tipo_final == 'BOLETO' else None,
             venda_id=venda.id,
             usuario_id=usuario_id,
@@ -5315,10 +5351,11 @@ def upload_manual_nf(id):
         db.session.commit()
         limpar_cache_dashboard()
         rotulo = 'boleto' if tipo_final == 'BOLETO' else 'NF'
+        extra_nf = f' NF preenchida={nf_preenchida_agora}.' if nf_preenchida_agora else ''
         registrar_log(
             'EDITAR',
             'VENDAS',
-            f'Upload manual de {rotulo} para venda#{id}: {nome_final}. Motivo: {motivo_tipo}',
+            f'Upload manual de {rotulo} para venda#{id}: {nome_final}.{extra_nf} Motivo: {motivo_tipo}',
         )
     except Exception as exc_db:
         db.session.rollback()
@@ -5330,16 +5367,52 @@ def upload_manual_nf(id):
         current_app.logger.error(f'[upload_manual_nf] Erro ao salvar no banco: {exc_db}')
         return jsonify({'status': 'error', 'mensagem': 'Falha ao registrar o documento no banco de dados.'}), 500
 
+    tem_caminho_nf = any((getattr(vv, 'caminho_nf', None) or '').strip() for vv in vendas_pedido)
+    tem_caminho_boleto = any((getattr(vv, 'caminho_boleto', None) or '').strip() for vv in vendas_pedido)
+    tem_numero_nf = any(not _nf_numero_vazio(getattr(vv, 'nf', None)) for vv in vendas_pedido)
+    pedido_resp = {
+        'forma_pagamento': getattr(venda, 'forma_pagamento', None),
+        'situacao': getattr(venda, 'situacao', None),
+        'empresa_faturadora': getattr(venda, 'empresa_faturadora', None),
+        'nf': getattr(venda, 'nf', None),
+        'caminho_nf': getattr(venda, 'caminho_nf', None),
+        'caminho_boleto': getattr(venda, 'caminho_boleto', None),
+        'vendas': vendas_pedido,
+    }
+    pendencia = texto_pendencia_documental(pedido_resp)
+    dv = getattr(venda, 'data_vencimento', None)
+    if hasattr(dv, 'isoformat'):
+        dv_iso = dv.isoformat()
+    elif dv:
+        dv_iso = str(dv)
+    else:
+        dv_iso = None
+
     if tipo_final == 'BOLETO':
-        mensagem = 'Boleto identificado no PDF e vinculado ao pedido.'
+        mensagem = 'Boleto vinculado ao pedido.'
+        if hasattr(dv, 'strftime'):
+            mensagem = f'Boleto vinculado ao pedido. Vencimento {dv.strftime("%d/%m/%Y")}.'
     else:
         mensagem = 'Nota fiscal vinculada ao pedido.'
+        if nf_preenchida_agora:
+            mensagem = f'Nota fiscal vinculada ao pedido. Número {nf_preenchida_agora} preenchido automaticamente.'
+    if pendencia is None and tem_caminho_boleto and (tem_caminho_nf or tem_numero_nf):
+        mensagem = mensagem.rstrip('.') + '. NF e boleto vinculados.'
+
     return jsonify({
         'status': 'success',
         'ok': True,
         'mensagem': mensagem,
         'arquivo': nome_final,
         'tipo': 'boleto' if tipo_final == 'BOLETO' else 'nf',
+        'nf': None if _nf_numero_vazio(getattr(venda, 'nf', None)) else str(venda.nf).strip(),
+        'tem_nf': bool(tem_caminho_nf or tem_numero_nf),
+        'tem_caminho_nf': bool(tem_caminho_nf),
+        'tem_boleto': bool(tem_caminho_boleto),
+        'data_vencimento': dv_iso,
+        'prazo_dias': getattr(venda, 'prazo_dias', None),
+        'pendencia_documental': pendencia,
+        'documentos_completos': pendencia is None,
     })
 
 
