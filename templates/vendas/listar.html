@@ -1576,6 +1576,7 @@
                 <tbody id="vendas-tbody" class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
                     {% if pedidos %}
                         {% set current_page = pagination.page if pagination else 1 %}
+                        {% set estado_tabela = namespace(ultimo_mes='') %}
                         {% include '_linhas_venda.html' %}
                     {% else %}
                     <tr id="vendas-empty-row">

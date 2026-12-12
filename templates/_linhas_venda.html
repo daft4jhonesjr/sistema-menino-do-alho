@@ -1,9 +1,13 @@
 {# Data com dia da semana: filtro ``data_com_dia_semana`` (app.py) —
    padrão ``DD/MM/YYYY (sábado)``, minúsculo, sem ``-feira``. #}
+{# Separador de mês com ``namespace`` (mutável no include e no AJAX).
+   A linha é um dict com a chave ``data_venda``; não usar ``loop.previtem``. #}
+{% set estado_tabela = estado_tabela if estado_tabela is defined else namespace(ultimo_mes='') %}
 {% if pedidos %}
 {% for pedido in pedidos %}
-{% set str_data_venda = (pedido.data_venda | string)[:10] %}
-{% set mes_atual = (pedido.data_venda|string)[:7] if pedido.data_venda else '' %}
+{% set raw_data = (pedido['data_venda'] if pedido is mapping else pedido.data_venda) if pedido is defined else (venda['data_venda'] if venda is mapping else venda.data_venda) %}
+{% set str_data_venda = (raw_data | string)[:10] if raw_data else '' %}
+{% set mes_atual = (raw_data|string)[:7] if raw_data else '' %}
 {% set str_hoje = hoje | string %}
 {% set str_ontem = ontem | string %}
 {% set row_vencida = pedido.is_vencido %}
@@ -23,11 +27,13 @@
 {% endif %}
 {% set zebra_class = row_bg_class %}
 {% set zebra_bg_class = 'bg-white dark:bg-gray-800' if loop.index % 2 == 0 else 'bg-emerald-50/30 dark:bg-emerald-900/30' %}
-{% set mes_anterior = (loop.previtem.data_venda|string)[:7] if (not loop.first and loop.previtem.data_venda) else '' %}
-{% if not loop.first and mes_atual and mes_anterior and mes_atual != mes_anterior %}
-<tr aria-hidden="true" class="separador-mes select-none">
-    <td colspan="16" class="h-4 p-0 bg-slate-300 dark:bg-slate-600 border-y border-slate-400 dark:border-slate-500"></td>
+{% if estado_tabela.ultimo_mes and mes_atual and mes_atual != estado_tabela.ultimo_mes %}
+<tr aria-hidden="true" class="separador-mes select-none bg-gray-200/90 dark:bg-slate-700/70 border-y border-gray-300 dark:border-slate-600">
+    <td colspan="16" class="h-3 p-0"></td>
 </tr>
+{% endif %}
+{% if mes_atual %}
+{% set estado_tabela.ultimo_mes = mes_atual %}
 {% endif %}
 <!-- Linha de Resumo do Pedido (Expansível) -->
 <tr class="pedido-resumo cursor-pointer transition ios-draggable-item {{ row_bg_class }} {{ row_hover_class }} border-b border-gray-200 dark:border-gray-700" data-mes-ano="{{ mes_atual }}" data-id="{{ pedido_unique_id }}" data-pedido-id="{{ pedido_unique_id }}" data-venda-ids="{{ pedido.vendas|map(attribute='id')|list|tojson }}" data-lucro-total="{{ pedido.total_lucro }}" data-empresa="{{ (pedido.empresa_faturadora or 'NENHUM') | upper }}" data-cliente="{{ pedido.cliente_nome or '' }}" data-nf="{{ pedido.nf if pedido.nf and pedido.nf != '-' else '' }}" data-total="{{ '%.2f'|format((pedido.total_valor or 0)|float) }}">
@@ -44,7 +50,7 @@
     <td class="px-4 py-4 text-center">
         <i data-lucide="chevron-down" class="w-5 h-5 text-emerald-700 dark:text-emerald-400 pedido-chevron transition-transform"></i>
     </td>
-    <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100" data-sort-valor="{{ pedido.data_venda.toordinal() }}">{{ pedido.data_venda|data_com_dia_semana }}</td>
+    <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100" data-sort-valor="{{ raw_data.toordinal() if raw_data and raw_data.toordinal is defined else 0 }}">{{ raw_data|data_com_dia_semana }}</td>
     {% set pedido_pendente_entrega = pedido.vendas|rejectattr('status_entrega', 'equalto', 'ENTREGUE')|list|length > 0 %}
     <td class="px-6 py-4 whitespace-nowrap text-sm font-bold text-gray-900 dark:text-gray-100">
         <div class="inline-flex items-center gap-2 flex-wrap">
@@ -315,7 +321,7 @@
             {# RECIBO: Imprimir (sempre disponível) #}
             <a href="{{ url_for('vendas.recibo_venda', id=pedido.primeira_venda_id) }}" target="_blank" rel="noopener noreferrer" class="flex-shrink-0 p-2.5 md:p-1.5 rounded text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/30 inline-flex transition-colors" title="Imprimir Recibo do Pedido"><i data-lucide="printer" class="w-4 h-4" aria-hidden="true"></i></a>
             {# EXCLUIR #}
-            <form action="{{ url_for('vendas.excluir_venda', id=pedido.primeira_venda_id) }}" method="POST" class="inline flex-shrink-0 form-excluir-pedido" data-cliente="{{ pedido.cliente_nome }}" data-nf="{{ pedido.nf }}" data-data="{{ pedido.data_venda.strftime('%d/%m/%Y') }}">
+            <form action="{{ url_for('vendas.excluir_venda', id=pedido.primeira_venda_id) }}" method="POST" class="inline flex-shrink-0 form-excluir-pedido" data-cliente="{{ pedido.cliente_nome }}" data-nf="{{ pedido.nf }}" data-data="{{ raw_data.strftime('%d/%m/%Y') if raw_data and raw_data.strftime is defined else '' }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                 <button type="submit" class="p-2.5 md:p-1.5 rounded text-red-600 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/30 inline-flex transition-colors" title="Excluir Pedido Completo"><i data-lucide="trash-2" class="w-4 h-4" aria-hidden="true"></i></button>
             </form>

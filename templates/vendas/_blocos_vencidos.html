@@ -55,7 +55,7 @@
                     </tr>
                 </thead>
                 <tbody class="vendas-tbody bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                    {% with pedidos=bloco.pedidos %}
+                    {% with pedidos=bloco.pedidos, estado_tabela=namespace(ultimo_mes='') %}
                     {% include '_linhas_venda.html' %}
                     {% endwith %}
                 </tbody>
