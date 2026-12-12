@@ -213,6 +213,23 @@
     .vendas-tbody { counter-reset: contador-vendas; }
     tr.pedido-resumo:not(.filtro-empresa-oculto) { counter-increment: contador-vendas; }
     .celula-numero::before { content: counter(contador-vendas); }
+    /* Faixa entre meses: não entra no contador, no hover nem na seleção em lote. */
+    tr.separador-mes {
+        user-select: none;
+        cursor: default;
+    }
+    tr.separador-mes > td {
+        height: 1rem;
+        padding: 0;
+        background-color: #cbd5e1;
+        border-top: 1px solid #94a3b8;
+        border-bottom: 1px solid #94a3b8;
+    }
+    .dark tr.separador-mes > td {
+        background-color: #475569;
+        border-top-color: #64748b;
+        border-bottom-color: #64748b;
+    }
     .badge-situacao-toggle:hover { opacity: 0.9; }
     .badge-status-transition {
         animation: badge-status-pulse 0.4s ease-out;
@@ -2353,7 +2370,7 @@
         tbodyAcc.addEventListener('click', function(e) {
             // Após um drag real o DnD marca a flag — ignora o click fantasma
             if (window._iosDnDJustDragged) return;
-            if (e.target.closest('a, button, form, input, label, select, textarea, .no-drag')) return;
+            if (e.target.closest('a, button, form, input, label, select, textarea, .no-drag, tr.separador-mes')) return;
 
             var linha = e.target.closest('tr.pedido-resumo');
             if (!linha || !tbodyAcc.contains(linha)) return;
@@ -5253,6 +5270,67 @@ document.addEventListener('DOMContentLoaded', function() {
 })();
 </script>
 
+<!-- Separador visual entre meses na tabela de vendas -->
+<script>
+function _mesAnoLinhaVenda(tr) {
+    var mes = tr.getAttribute('data-mes-ano');
+    if (mes) return mes;
+    var td = tr.querySelector('td[data-sort-valor]');
+    var texto = td ? (td.textContent || '') : '';
+    var encontrado = String(texto).match(/(\d{2})\/(\d{2})\/(\d{4})/);
+    return encontrado ? (encontrado[3] + '-' + encontrado[2]) : '';
+}
+
+function _criarSeparadorMes(tbody) {
+    var tabela = tbody && tbody.closest ? tbody.closest('table') : null;
+    var colunas = 16;
+    if (tabela) {
+        var ths = tabela.querySelectorAll('thead th');
+        if (ths.length) colunas = ths.length;
+    }
+    var tr = document.createElement('tr');
+    tr.setAttribute('aria-hidden', 'true');
+    tr.className = 'separador-mes select-none';
+    var td = document.createElement('td');
+    td.colSpan = colunas;
+    td.className = 'h-4 p-0 bg-slate-300 dark:bg-slate-600 border-y border-slate-400 dark:border-slate-500';
+    tr.appendChild(td);
+    return tr;
+}
+
+/* Recoloca a faixa cinza entre pedidos visíveis de meses diferentes.
+   Ignora checkbox, accordion e linhas ocultas pelo filtro de empresa. */
+function aplicarSeparadoresMesVendas(raiz) {
+    var tbodies;
+    if (!raiz) {
+        tbodies = document.querySelectorAll('#vendas-tbody, tbody.vendas-tbody');
+    } else if (raiz.tagName === 'TBODY') {
+        tbodies = [raiz];
+    } else {
+        tbodies = raiz.querySelectorAll('tbody');
+    }
+    Array.prototype.forEach.call(tbodies, function(tbody) {
+        Array.prototype.forEach.call(tbody.querySelectorAll('tr.separador-mes'), function(sep) {
+            sep.remove();
+        });
+        var linhas = Array.prototype.filter.call(tbody.children, function(el) {
+            return el.tagName === 'TR'
+                && el.classList.contains('pedido-resumo')
+                && !el.classList.contains('filtro-empresa-oculto');
+        });
+        var mesAnterior = null;
+        for (var i = 0; i < linhas.length; i++) {
+            var mes = _mesAnoLinhaVenda(linhas[i]);
+            if (i > 0 && mes !== mesAnterior) {
+                linhas[i].parentNode.insertBefore(_criarSeparadorMes(tbody), linhas[i]);
+            }
+            mesAnterior = mes;
+        }
+    });
+}
+window.aplicarSeparadoresMesVendas = aplicarSeparadoresMesVendas;
+</script>
+
 <!-- Script de Paginação Scroll Infinito -->
 <script>
 (function() {
@@ -5321,6 +5399,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
             if (typeof window._refreshVendasDnD === 'function') {
                 window._refreshVendasDnD();
+            }
+
+            if (typeof window.aplicarSeparadoresMesVendas === 'function') {
+                window.aplicarSeparadoresMesVendas(tbody);
             }
 
             // Re-aplicar filtro de empresa aos novos elementos
@@ -5484,7 +5566,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 tbodyAcc.setAttribute('data-accordion-delegated', 'true');
                 tbodyAcc.addEventListener('click', function(e) {
                     if (window._iosDnDJustDragged) return;
-                    if (e.target.closest('a, button, form, input, label, select, textarea, .no-drag')) return;
+                    if (e.target.closest('a, button, form, input, label, select, textarea, .no-drag, tr.separador-mes')) return;
                     var linha = e.target.closest('tr.pedido-resumo');
                     if (!linha || !tbodyAcc.contains(linha)) return;
                     window.togglePedidoAccordion(linha);
@@ -5611,6 +5693,10 @@ function ordenarVendasTabela(colIndex, tipo, origem) {
         if (par.detalhes) fragment.appendChild(par.detalhes);
     });
     tbody.appendChild(fragment);
+
+    if (typeof window.aplicarSeparadoresMesVendas === 'function') {
+        window.aplicarSeparadoresMesVendas(tbody);
+    }
 
     _atualizarIndicadoresSortVendas(colIndex, dir, tabela);
 }
@@ -9104,6 +9190,10 @@ document.addEventListener('click', function(ev) {
             var emp = (card.getAttribute('data-empresa') || '').toUpperCase();
             card.classList.toggle(CLASSE_FILTRO, val !== 'TODAS' && emp !== val);
         });
+
+        if (typeof window.aplicarSeparadoresMesVendas === 'function') {
+            window.aplicarSeparadoresMesVendas();
+        }
     }
 
     selectFiltro.addEventListener('change', filtrarPorEmpresa);
@@ -10782,7 +10872,11 @@ async function executarExclusaoDocumentosMassa(ids) {
         });
 
         apiTabela = window.iniciarDragDropIOS('#vendas-tbody', function(ids) {
-            reancorarDetalhesPedidos(document.getElementById('vendas-tbody'));
+            var tbodyDnD = document.getElementById('vendas-tbody');
+            reancorarDetalhesPedidos(tbodyDnD);
+            if (typeof window.aplicarSeparadoresMesVendas === 'function') {
+                window.aplicarSeparadoresMesVendas(tbodyDnD);
+            }
             persistirOrdemVendas(ids);
         }, {
             itemSelector: 'tr.pedido-resumo.ios-draggable-item',

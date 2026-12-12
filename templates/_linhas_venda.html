@@ -3,6 +3,7 @@
 {% if pedidos %}
 {% for pedido in pedidos %}
 {% set str_data_venda = (pedido.data_venda | string)[:10] %}
+{% set mes_atual = (pedido.data_venda|string)[:7] if pedido.data_venda else '' %}
 {% set str_hoje = hoje | string %}
 {% set str_ontem = ontem | string %}
 {% set row_vencida = pedido.is_vencido %}
@@ -22,8 +23,14 @@
 {% endif %}
 {% set zebra_class = row_bg_class %}
 {% set zebra_bg_class = 'bg-white dark:bg-gray-800' if loop.index % 2 == 0 else 'bg-emerald-50/30 dark:bg-emerald-900/30' %}
+{% set mes_anterior = (loop.previtem.data_venda|string)[:7] if (not loop.first and loop.previtem.data_venda) else '' %}
+{% if not loop.first and mes_atual and mes_anterior and mes_atual != mes_anterior %}
+<tr aria-hidden="true" class="separador-mes select-none">
+    <td colspan="16" class="h-4 p-0 bg-slate-300 dark:bg-slate-600 border-y border-slate-400 dark:border-slate-500"></td>
+</tr>
+{% endif %}
 <!-- Linha de Resumo do Pedido (Expansível) -->
-<tr class="pedido-resumo cursor-pointer transition ios-draggable-item {{ row_bg_class }} {{ row_hover_class }} border-b border-gray-200 dark:border-gray-700" data-id="{{ pedido_unique_id }}" data-pedido-id="{{ pedido_unique_id }}" data-venda-ids="{{ pedido.vendas|map(attribute='id')|list|tojson }}" data-lucro-total="{{ pedido.total_lucro }}" data-empresa="{{ (pedido.empresa_faturadora or 'NENHUM') | upper }}" data-cliente="{{ pedido.cliente_nome or '' }}" data-nf="{{ pedido.nf if pedido.nf and pedido.nf != '-' else '' }}" data-total="{{ '%.2f'|format((pedido.total_valor or 0)|float) }}">
+<tr class="pedido-resumo cursor-pointer transition ios-draggable-item {{ row_bg_class }} {{ row_hover_class }} border-b border-gray-200 dark:border-gray-700" data-mes-ano="{{ mes_atual }}" data-id="{{ pedido_unique_id }}" data-pedido-id="{{ pedido_unique_id }}" data-venda-ids="{{ pedido.vendas|map(attribute='id')|list|tojson }}" data-lucro-total="{{ pedido.total_lucro }}" data-empresa="{{ (pedido.empresa_faturadora or 'NENHUM') | upper }}" data-cliente="{{ pedido.cliente_nome or '' }}" data-nf="{{ pedido.nf if pedido.nf and pedido.nf != '-' else '' }}" data-total="{{ '%.2f'|format((pedido.total_valor or 0)|float) }}">
     <td class="px-2 py-4 text-center text-xs text-gray-400 dark:text-gray-500 font-bold celula-numero"></td>
     {# Coluna de seleção em massa. NÃO usar onclick="event.stopPropagation();"
        aqui: o ``stopPropagation`` interrompe o bubbling antes que listeners
