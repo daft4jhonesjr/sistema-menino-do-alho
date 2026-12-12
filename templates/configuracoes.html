@@ -491,6 +491,63 @@
 
         </section>
 
+        {% if current_user.is_admin() or current_user.is_dono() %}
+        {# ── Card: Robô WhatsApp (Bot Boleto) ── #}
+        <section class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6 md:col-span-2" id="secao-bot-whatsapp">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-gray-100 dark:border-gray-700 pb-3 mb-4">
+                <h3 class="text-lg font-bold text-emerald-700 dark:text-emerald-500 flex items-center gap-2">
+                    🤖 Robô WhatsApp (Bot Boleto)
+                </h3>
+                <span id="bot-status-badge"
+                      class="inline-flex items-center gap-1.5 self-start px-3 py-1 rounded-full text-xs font-semibold bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
+                    <span class="w-2 h-2 rounded-full bg-gray-400 animate-pulse" aria-hidden="true"></span>
+                    Carregando…
+                </span>
+            </div>
+
+            <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                Gerencie a conexão do WhatsApp usado para receber boletos automaticamente, sem acessar o Railway.
+            </p>
+
+            <div id="bot-qrcode-container" class="hidden mb-5">
+                <div class="flex flex-col items-center gap-3">
+                    <div class="bg-white rounded-xl p-4 shadow-sm border border-gray-200">
+                        <img id="bot-qrcode-img"
+                             src=""
+                             alt="QR Code WhatsApp"
+                             class="w-64 h-64 object-contain mx-auto"
+                             width="256"
+                             height="256">
+                    </div>
+                    <p class="text-sm text-center text-gray-600 dark:text-gray-300 max-w-md">
+                        Abra o WhatsApp no celular &gt; Aparelhos Conectados &gt; Conectar um Aparelho e escaneie o código acima.
+                    </p>
+                </div>
+            </div>
+
+            <div id="bot-conectado-msg" class="hidden mb-5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/20 px-4 py-3 text-sm text-emerald-800 dark:text-emerald-300">
+                ✅ WhatsApp conectado e recebendo documentos automaticamente.
+            </div>
+
+            <div id="bot-status-msg" class="hidden mb-4 text-sm text-gray-600 dark:text-gray-300"></div>
+
+            <div class="flex flex-wrap gap-2">
+                <button type="button" id="btn-bot-atualizar"
+                        class="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-md transition-colors">
+                    🔄 Atualizar Status
+                </button>
+                <button type="button" id="btn-bot-reiniciar"
+                        class="inline-flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-sm font-medium rounded-md transition-colors">
+                    ⚡ Reiniciar Bot
+                </button>
+                <button type="button" id="btn-bot-limpar-sessao"
+                        class="inline-flex items-center gap-2 px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-md transition-colors">
+                    🗑️ Gerar Novo QR Code (Limpar Sessão)
+                </button>
+            </div>
+        </section>
+        {% endif %}
+
         {% if current_user.is_admin() %}
         <section class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
         <h3 class="text-lg font-bold text-emerald-700 dark:text-emerald-500 border-b border-gray-100 dark:border-gray-700 pb-2 mb-4">Gerenciamento do Sistema</h3>
@@ -783,6 +840,219 @@ document.addEventListener('DOMContentLoaded', function() {
     if (btnLimparLogs) btnLimparLogs.addEventListener('click', limparLogs);
 
     if (document.getElementById('logMonitor')) carregarLogs();
+
+    // ── Robô WhatsApp (Bot Boleto) ──
+    (function initBotWhatsappPainel() {
+        var secao = document.getElementById('secao-bot-whatsapp');
+        if (!secao) return;
+
+        var badge = document.getElementById('bot-status-badge');
+        var qrContainer = document.getElementById('bot-qrcode-container');
+        var qrImg = document.getElementById('bot-qrcode-img');
+        var msgConectado = document.getElementById('bot-conectado-msg');
+        var msgStatus = document.getElementById('bot-status-msg');
+        var btnAtualizar = document.getElementById('btn-bot-atualizar');
+        var btnReiniciar = document.getElementById('btn-bot-reiniciar');
+        var btnLimpar = document.getElementById('btn-bot-limpar-sessao');
+        var pollTimer = null;
+        var emVoo = false;
+
+        function csrfHeaders() {
+            var headers = {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest'
+            };
+            if (typeof getCsrfHeaders === 'function') {
+                var extra = getCsrfHeaders();
+                for (var k in extra) headers[k] = extra[k];
+            }
+            return headers;
+        }
+
+        function setBadge(texto, tom) {
+            if (!badge) return;
+            var classes = {
+                verde: 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300',
+                amarelo: 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300',
+                vermelho: 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300',
+                cinza: 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300'
+            };
+            var dots = {
+                verde: 'bg-emerald-500',
+                amarelo: 'bg-amber-500 animate-pulse',
+                vermelho: 'bg-red-500',
+                cinza: 'bg-gray-400 animate-pulse'
+            };
+            var tomFinal = classes[tom] ? tom : 'cinza';
+            badge.className = 'inline-flex items-center gap-1.5 self-start px-3 py-1 rounded-full text-xs font-semibold ' + classes[tomFinal];
+            badge.innerHTML = '<span class="w-2 h-2 rounded-full ' + dots[tomFinal] + '" aria-hidden="true"></span>' + texto;
+        }
+
+        function pararPolling() {
+            if (pollTimer) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+            }
+        }
+
+        function iniciarPollingSePreciso(status) {
+            var precisa = (status === 'qr_code' || status === 'reiniciando');
+            if (precisa && !pollTimer) {
+                pollTimer = setInterval(function() { carregarStatus(true); }, 5000);
+            } else if (!precisa) {
+                pararPolling();
+            }
+        }
+
+        function aplicarStatus(data) {
+            var status = ((data && data.status) || 'offline').toString().toLowerCase();
+            var erro = (data && (data.erro || data.mensagem || data.message)) || '';
+
+            if (msgStatus) {
+                if (erro && status !== 'conectado') {
+                    msgStatus.textContent = erro;
+                    msgStatus.classList.remove('hidden');
+                } else {
+                    msgStatus.textContent = '';
+                    msgStatus.classList.add('hidden');
+                }
+            }
+
+            if (status === 'conectado' || status === 'connected') {
+                setBadge('Conectado', 'verde');
+                if (qrContainer) qrContainer.classList.add('hidden');
+                if (msgConectado) msgConectado.classList.remove('hidden');
+                pararPolling();
+                return;
+            }
+
+            if (msgConectado) msgConectado.classList.add('hidden');
+
+            if (status === 'qr_code' || status === 'qr') {
+                setBadge('Aguardando QR Code', 'amarelo');
+                var qr = data && data.qr_code;
+                if (qr && qrImg && qrContainer) {
+                    qrImg.src = qr;
+                    qrContainer.classList.remove('hidden');
+                } else if (qrContainer) {
+                    qrContainer.classList.add('hidden');
+                }
+                iniciarPollingSePreciso('qr_code');
+                return;
+            }
+
+            if (status === 'reiniciando' || status === 'restarting') {
+                setBadge('Reiniciando…', 'amarelo');
+                if (qrContainer) qrContainer.classList.add('hidden');
+                iniciarPollingSePreciso('reiniciando');
+                return;
+            }
+
+            setBadge(status === 'offline' ? 'Offline' : 'Desconectado', 'vermelho');
+            if (qrContainer) qrContainer.classList.add('hidden');
+            pararPolling();
+        }
+
+        async function carregarStatus(silencioso) {
+            if (emVoo) return;
+            emVoo = true;
+            if (!silencioso) setBadge('Atualizando…', 'cinza');
+            try {
+                var response = await fetch('/api/configuracoes/bot/status', {
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' }
+                });
+                var data = await response.json().catch(function() { return null; });
+                if (!data) {
+                    data = { status: 'offline', erro: 'Resposta inválida do servidor.' };
+                }
+                if (!response.ok && !data.status) {
+                    data.status = 'offline';
+                    data.erro = data.erro || 'Não foi possível contactar o servidor do bot';
+                }
+                aplicarStatus(data);
+            } catch (err) {
+                aplicarStatus({
+                    status: 'offline',
+                    erro: 'Não foi possível contactar o servidor do bot'
+                });
+            } finally {
+                emVoo = false;
+            }
+        }
+
+        async function resetarBot(limparSessao) {
+            try {
+                if (btnReiniciar) btnReiniciar.disabled = true;
+                if (btnLimpar) btnLimpar.disabled = true;
+                setBadge(limparSessao ? 'Limpando sessão…' : 'Reiniciando…', 'amarelo');
+                var response = await fetch('/api/configuracoes/bot/resetar', {
+                    method: 'POST',
+                    headers: csrfHeaders(),
+                    body: JSON.stringify({ limpar_sessao: !!limparSessao })
+                });
+                var data = await response.json().catch(function() { return {}; });
+                if (!response.ok) {
+                    var msg = (data && (data.erro || data.mensagem)) || 'Falha ao reiniciar o bot.';
+                    if (typeof Swal !== 'undefined') {
+                        Swal.fire({ icon: 'error', title: 'Bot WhatsApp', text: msg, confirmButtonColor: '#059669' });
+                    } else if (typeof showToast === 'function') {
+                        showToast(msg, 'error');
+                    } else {
+                        alert(msg);
+                    }
+                } else if (typeof showToast === 'function') {
+                    showToast(limparSessao ? 'Sessão limpa. Aguardando novo QR…' : 'Bot reiniciado.', 'success');
+                }
+                // Após reset, força polling enquanto aguarda QR / reconexão
+                iniciarPollingSePreciso('reiniciando');
+                await carregarStatus(true);
+            } catch (err) {
+                var falha = 'Não foi possível contactar o servidor do bot';
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({ icon: 'error', title: 'Bot WhatsApp', text: falha, confirmButtonColor: '#059669' });
+                } else if (typeof showToast === 'function') {
+                    showToast(falha, 'error');
+                } else {
+                    alert(falha);
+                }
+                aplicarStatus({ status: 'offline', erro: falha });
+            } finally {
+                if (btnReiniciar) btnReiniciar.disabled = false;
+                if (btnLimpar) btnLimpar.disabled = false;
+            }
+        }
+
+        if (btnAtualizar) {
+            btnAtualizar.addEventListener('click', function() { carregarStatus(false); });
+        }
+        if (btnReiniciar) {
+            btnReiniciar.addEventListener('click', function() { resetarBot(false); });
+        }
+        if (btnLimpar) {
+            btnLimpar.addEventListener('click', async function() {
+                var ok = true;
+                if (typeof Swal !== 'undefined') {
+                    var result = await Swal.fire({
+                        icon: 'warning',
+                        title: 'Gerar novo QR Code?',
+                        text: 'Isso limpa a sessão do WhatsApp. Será preciso escanear o QR novamente no celular.',
+                        showCancelButton: true,
+                        confirmButtonText: 'Sim, limpar sessão',
+                        cancelButtonText: 'Cancelar',
+                        confirmButtonColor: '#dc2626',
+                        cancelButtonColor: '#6b7280'
+                    });
+                    ok = !!(result && result.isConfirmed);
+                } else {
+                    ok = confirm('Limpar a sessão do WhatsApp e gerar um novo QR Code?');
+                }
+                if (ok) resetarBot(true);
+            });
+        }
+
+        // Carrega assíncrono para não atrasar a abertura da tela
+        carregarStatus(true);
+    })();
 
     function feedbackNotif(msg, tipo) {
         if (typeof showToast === 'function') {

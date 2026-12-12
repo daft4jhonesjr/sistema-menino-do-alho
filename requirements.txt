@@ -37,3 +37,4 @@ sentry-sdk[flask]>=2.18.0,<3
 weasyprint
 pyotp
 qrcode[pil]
+requests>=2.31.0,<3

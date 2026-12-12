@@ -4,6 +4,7 @@ Rotas extraídas do legado ``app.py``:
     * /login, /logout, /cadastro, /perfil
     * /configuracoes (preferências do usuário + ler logs de erro)
     * /api/logs/erros, /api/logs/limpar
+    * /api/configuracoes/bot/status, /api/configuracoes/bot/resetar
     * /gerenciar_usuarios/*  (CRUD de usuários do tenant)
     * /api/usuarios/<id>/reset-senha  (admin redefine senha de outro usuário)
     * /api/usuarios/<id>/forcar_logout  (invalida sessões em todos os dispositivos)
@@ -42,6 +43,7 @@ from sqlalchemy.orm import joinedload
 from werkzeug.security import generate_password_hash, check_password_hash
 import cloudinary
 import cloudinary.uploader
+import requests
 
 from models import (
     db, Usuario, Empresa, Configuracao, HistoricoLogin, DispositivoConfiavel,
@@ -76,6 +78,29 @@ def _nivel_hierarquia(usuario):
     if perfil == PERFIL_DONO or getattr(usuario, 'role', None) == 'admin':
         return 2
     return 1
+
+
+def _pode_gerenciar_bot(usuario=None):
+    """True para DONO, MASTER ou admin legado (role='admin')."""
+    u = usuario if usuario is not None else current_user
+    if u is None or not getattr(u, 'is_authenticated', False):
+        return False
+    if getattr(u, 'is_admin', lambda: False)():
+        return True
+    if getattr(u, 'is_dono', lambda: False)():
+        return True
+    perfil = (getattr(u, 'perfil', None) or '').upper()
+    return perfil in (PERFIL_DONO, PERFIL_MASTER, 'ADMIN')
+
+
+def _bot_whatsapp_credenciais():
+    """URL base e token do bot-boleto (Railway)."""
+    bot_url = os.environ.get(
+        'BOT_WHATSAPP_URL',
+        'https://bot-menino-do-alho-production.up.railway.app',
+    ).rstrip('/')
+    token = os.environ.get('API_BOT_TOKEN') or os.environ.get('API_TOKEN')
+    return bot_url, token
 
 
 def _checar_pode_gerir_admin_json(usuario_alvo):
@@ -1199,6 +1224,87 @@ def limpar_logs_erros():
             chave_mensagem='mensagem',
             contexto='limpar_logs_erros',
         )
+
+
+@auth_bp.route('/api/configuracoes/bot/status', methods=['GET'])
+@login_required
+def api_bot_status():
+    """Proxy seguro para o status do bot-boleto (WhatsApp) no Railway."""
+    if not _pode_gerenciar_bot():
+        return jsonify({'status': 'erro', 'erro': 'Acesso negado.'}), 403
+
+    bot_url, token = _bot_whatsapp_credenciais()
+    if not token:
+        return jsonify({
+            'status': 'offline',
+            'erro': 'Token do bot não configurado no servidor (API_BOT_TOKEN).',
+        }), 502
+
+    try:
+        resp = requests.get(
+            f'{bot_url}/api/controle/status',
+            headers={'X-API-KEY': token},
+            timeout=8,
+        )
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = {
+                'status': 'offline',
+                'erro': 'Resposta inválida do servidor do bot.',
+            }
+        return jsonify(payload), resp.status_code
+    except (requests.Timeout, requests.ConnectionError, requests.RequestException) as exc:
+        current_app.logger.warning(
+            'Falha ao contactar bot WhatsApp (status): %s', exc,
+        )
+        return jsonify({
+            'status': 'offline',
+            'erro': 'Não foi possível contactar o servidor do bot',
+        }), 502
+
+
+@auth_bp.route('/api/configuracoes/bot/resetar', methods=['POST'])
+@login_required
+def api_bot_resetar():
+    """Proxy seguro para reiniciar / limpar sessão do bot-boleto."""
+    if not _pode_gerenciar_bot():
+        return jsonify({'status': 'erro', 'erro': 'Acesso negado.'}), 403
+
+    bot_url, token = _bot_whatsapp_credenciais()
+    if not token:
+        return jsonify({
+            'status': 'erro',
+            'erro': 'Token do bot não configurado no servidor (API_BOT_TOKEN).',
+        }), 502
+
+    body = request.get_json(silent=True) or {}
+    limpar_sessao = bool(body.get('limpar_sessao', False))
+    payload = {'limpar_sessao': limpar_sessao}
+
+    try:
+        resp = requests.post(
+            f'{bot_url}/api/controle/resetar',
+            json=payload,
+            headers={'X-API-KEY': token},
+            timeout=10,
+        )
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {
+                'status': 'erro',
+                'erro': 'Resposta inválida do servidor do bot.',
+            }
+        return jsonify(data), resp.status_code
+    except (requests.Timeout, requests.ConnectionError, requests.RequestException) as exc:
+        current_app.logger.warning(
+            'Falha ao contactar bot WhatsApp (resetar): %s', exc,
+        )
+        return jsonify({
+            'status': 'offline',
+            'erro': 'Não foi possível contactar o servidor do bot',
+        }), 502
 
 
 @auth_bp.route('/perfil', methods=['GET', 'POST'])
