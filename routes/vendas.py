@@ -98,6 +98,11 @@ from services.faturadora import (
     nf_digitos,
     normalizar_empresa_faturadora,
 )
+from services.fornecedor_pedido import (
+    expr_eh_fornecedor_pedido,
+    faturadora_eh_pedido,
+    nomes_fornecedores_pedido,
+)
 from services.vendas_services import (
     _vendas_do_pedido, _apagar_lancamentos_caixa_por_vendas,
     _produto_com_lock,
@@ -1526,8 +1531,11 @@ def listar_vendas():
     # A listagem geral continua limitada. Com cliente_id, a listagem
     # abaixo traz o ano inteiro desse cliente.
     # Regra de "Total a Receber": saldo (face - valor_pago) em linhas
-    # PENDENTE/PARCIAL, excluindo PERDA, já restrito ao tipo_filtro ativo.
+    # PENDENTE/PARCIAL, excluindo PERDA e fornecedor modelo PEDIDO
+    # (o cliente paga direto à fornecedora), já restrito ao tipo_filtro.
     # ------------------------------------------------------------------
+    _nomes_pedido = nomes_fornecedores_pedido()
+    _eh_pedido_sql = expr_eh_fornecedor_pedido(Venda.empresa_faturadora, _nomes_pedido)
     _valor_face_expr = Venda.preco_venda * Venda.quantidade_venda
     _saldo_devedor_expr = _valor_face_expr - func.coalesce(Venda.valor_pago, 0)
     _filtro_sem_perda = func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA'
@@ -1539,6 +1547,7 @@ def listar_vendas():
                         and_(
                             _filtro_sem_perda,
                             Venda.situacao.in_(['PENDENTE', 'PARCIAL']),
+                            ~_eh_pedido_sql,
                         ),
                         case(
                             (_saldo_devedor_expr > 0, _saldo_devedor_expr),
@@ -1815,6 +1824,9 @@ def listar_vendas():
                 pedido['situacao'] = 'PARCIAL'
             else:
                 pedido['situacao'] = 'PENDENTE'
+        pedido['eh_fornecedor_pedido'] = faturadora_eh_pedido(
+            pedido.get('empresa_faturadora'), _nomes_pedido,
+        )
         if 'total_valor_pago' not in pedido:
             pedido['total_valor_pago'] = sum(float(getattr(v, 'valor_pago', None) or 0) for v in pedido.get('vendas', []))
         # Saldo devedor do pedido (face - já pago, nunca negativo). Usado pela
@@ -2115,22 +2127,38 @@ def listar_vendas():
             q = q.filter(func.upper(func.coalesce(Venda.forma_pagamento, '')) == forma_pagto)
         return q
 
-    # Situação (PENDENTE/PAGO/PARCIAL/PERDA)
+    # Situação (PENDENTE/PAGO/PARCIAL/PERDA).
+    # Fatias PENDENTE e PARCIAL não levam o valor de fornecedor PEDIDO:
+    # esse dinheiro não é recebível pelo usuário. PAGO e PERDA seguem iguais.
+    _sit_grafico = func.upper(func.coalesce(Venda.situacao, ''))
+    _fatia_aberta = _sit_grafico.in_(('PENDENTE', 'PARCIAL'))
+    _conta_situacao = case(
+        (and_(_fatia_aberta, _eh_pedido_sql), 0),
+        else_=1,
+    )
+    _valor_situacao = case(
+        (
+            and_(_filtro_perda_grafico, or_(~_fatia_aberta, ~_eh_pedido_sql)),
+            _valor_total_expr,
+        ),
+        else_=0,
+    )
     rows_situacao = _query_grafico_base().with_entities(
         Venda.situacao,
-        func.count(Venda.id),
-        func.coalesce(
-            func.sum(case((_filtro_perda_grafico, _valor_total_expr), else_=0)),
-            0,
-        ),
+        func.coalesce(func.sum(_conta_situacao), 0),
+        func.coalesce(func.sum(_valor_situacao), 0),
     ).group_by(Venda.situacao).all()
     for situacao, count_v, total_v in rows_situacao:
         situacao_norm = str(situacao or '').strip()
         if not situacao_norm:
             continue
+        count_i = int(count_v or 0)
+        total_f = float(total_v or 0)
+        if count_i <= 0 and total_f <= 0:
+            continue
         graficos_data['situacao'][situacao_norm] = {
-            'count': int(count_v or 0),
-            'total': float(total_v or 0),
+            'count': count_i,
+            'total': total_f,
         }
 
     # Forma de pagamento
@@ -2169,10 +2197,12 @@ def listar_vendas():
             'total': float(total_v or 0),
         }
 
-    # Pendentes por forma de pagamento (somente situacao == PENDENTE)
+    # Pendentes por forma de pagamento (somente situacao == PENDENTE).
+    # Fornecedor PEDIDO não entra: o recebimento é direto com a fornecedora.
     rows_pendentes_pagamento = (
         _query_grafico_base()
         .filter(func.upper(func.coalesce(Venda.situacao, '')) == 'PENDENTE')
+        .filter(~_eh_pedido_sql)
         .with_entities(
             Venda.forma_pagamento,
             func.count(Venda.id),
@@ -2658,6 +2688,12 @@ def exportar_relatorio_vendas():
     vendas = query.order_by(Venda.data_venda.desc(), Venda.id.desc()).all()
     if not _e_admin_tenant():
         vendas = [v for v in vendas if _usuario_pode_gerenciar_venda(v)]
+    if filtro_a_receber:
+        _nomes_pedido_export = nomes_fornecedores_pedido()
+        vendas = [
+            v for v in vendas
+            if not faturadora_eh_pedido(v.empresa_faturadora, _nomes_pedido_export)
+        ]
 
     if filtro_a_receber:
         colunas_disponiveis['valor_total'] = 'Valor a Receber'

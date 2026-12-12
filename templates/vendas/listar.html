@@ -2337,6 +2337,16 @@
         fetch(url, opts).then(function(r) { return r.json(); }).then(function(data) {
             if (data.ok) {
                 var novo = data.novo_status || (situacao === 'PENDENTE' ? 'PAGO' : 'PENDENTE');
+                var pedidoEmpresa = btn.getAttribute('data-pedido-empresa') === '1';
+                if (novo !== 'PAGO' && pedidoEmpresa) {
+                    var aviso = document.createElement('span');
+                    aviso.className = 'inline-block px-3 py-1 text-xs font-semibold rounded-full bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 border border-sky-200 dark:border-sky-800';
+                    aviso.title = 'Recebimento direto com a empresa fornecedora. Este valor não entra no saldo a receber.';
+                    aviso.textContent = 'PEDIDO EMPRESA';
+                    btn.parentNode.replaceChild(aviso, btn);
+                    if (onSuccess) onSuccess();
+                    return;
+                }
                 var replacement = document.createElement('button');
                 replacement.type = 'button';
                 replacement.className = 'badge-situacao-toggle badge-status-transition px-3 py-1 text-xs font-semibold rounded-full transition focus:outline-none focus:ring-2 ' +
@@ -2349,6 +2359,7 @@
                 replacement.setAttribute('data-cliente', cliente);
                 replacement.setAttribute('data-valor', valor);
                 replacement.setAttribute('data-forma-pagamento', btn.getAttribute('data-forma-pagamento') || formaPagamento || '');
+                replacement.setAttribute('data-pedido-empresa', pedidoEmpresa ? '1' : '0');
                 replacement.title = novo === 'PAGO' ? 'Clique para reverter para pendente' : 'Clique para marcar como pago';
                 replacement.textContent = novo;
                 btn.parentNode.replaceChild(replacement, btn);
@@ -2390,8 +2401,10 @@
             return;
         }
         var cliente = btn.getAttribute('data-cliente') || '';
-        var msg = 'O pagamento foi um erro? Alterar pedido [NF ' + nf + ']' +
-            (cliente ? ' — ' + cliente : '') + ' de volta para PENDENTE?';
+        var voltaPedidoEmpresa = btn.getAttribute('data-pedido-empresa') === '1';
+        var msg = voltaPedidoEmpresa
+            ? ('Alterar pedido [NF ' + nf + ']' + (cliente ? ' — ' + cliente : '') + ' para PEDIDO EMPRESA? O recebimento segue direto com a fornecedora.')
+            : ('O pagamento foi um erro? Alterar pedido [NF ' + nf + ']' + (cliente ? ' — ' + cliente : '') + ' de volta para PENDENTE?');
         if (typeof window.abrirModalConfirmacaoAcaoVenda === 'function') {
             window.abrirModalConfirmacaoAcaoVenda(msg, function() {
                 execAtualizarStatus(btn, situacao, null);
@@ -10973,10 +10986,13 @@ async function executarExclusaoDocumentosMassa(ids) {
                 'PENDENTE': 'bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-700',
                 'PARCIAL':  'bg-orange-100 dark:bg-orange-900/40 text-orange-800 dark:text-orange-300 border border-orange-200 dark:border-orange-700',
                 'PERDA':    'bg-red-100 dark:bg-red-900/40 text-red-800 dark:text-red-300 border border-red-200 dark:border-red-700',
+                'PEDIDO EMPRESA': 'bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 border border-sky-200 dark:border-sky-800',
             };
 
             data.compras.forEach(function (pedido) {
                 var sit = (pedido.situacao || 'PENDENTE').toUpperCase();
+                var recebimentoDireto = !!pedido.recebimento_direto && sit === 'PENDENTE';
+                if (recebimentoDireto) sit = 'PEDIDO EMPRESA';
                 var badgeCls = BADGE_COR[sit] || BADGE_COR['PENDENTE'];
                 var ehPerda  = pedido.tipo_operacao === 'PERDA';
 
@@ -10995,7 +11011,7 @@ async function executarExclusaoDocumentosMassa(ids) {
                     : '';
 
                 var saldoHtml = '';
-                if (!ehPerda && pedido.saldo_devedor > 0.01) {
+                if (!ehPerda && !pedido.recebimento_direto && pedido.saldo_devedor > 0.01) {
                     saldoHtml = '<span class="text-orange-600 dark:text-orange-400 font-semibold">Saldo: ' + fmtBRL(pedido.saldo_devedor) + '</span>';
                 }
 

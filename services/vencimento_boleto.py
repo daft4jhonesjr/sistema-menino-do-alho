@@ -129,7 +129,12 @@ def montar_blocos_vencidos(pedidos):
         itens = grupos[chave]
         if not itens:
             continue
-        subtotal = sum(float((p or {}).get('total_saldo_devedor') or 0) for p in itens)
+        # Fornecedor PEDIDO continua na lista (o pedido existe), mas o
+        # subtotal a receber ignora esse valor: quem cobra é a fornecedora.
+        subtotal = sum(
+            0.0 if (p or {}).get('eh_fornecedor_pedido') else float((p or {}).get('total_saldo_devedor') or 0)
+            for p in itens
+        )
         soma += subtotal
         quantidade = len(itens)
         blocos.append({

@@ -65,6 +65,11 @@ from services.error_utils import erro_json
 from services.query_utils import filtro_ano_data_venda
 from services.config_helpers import get_hoje_brasil, registrar_log, _EXTERNAL_TIMEOUT
 from services.clima import obter_clima_atual
+from services.fornecedor_pedido import (
+    expr_eh_fornecedor_pedido,
+    faturadora_eh_pedido,
+    nomes_fornecedores_pedido,
+)
 
 
 dashboard_bp = Blueprint('dashboard', __name__)
@@ -709,6 +714,10 @@ def dashboard():
     #
     # Exclui PERDA explicitamente (defensivo: protege contra dado
     # historico onde uma PERDA pode estar com situacao indevida).
+    # Fornecedor PEDIDO sai só do saldo a receber: o faturamento e o
+    # lucro (comissão) continuam contando a venda.
+    nomes_pedido = nomes_fornecedores_pedido()
+    eh_pedido_venda = expr_eh_fornecedor_pedido(Venda.empresa_faturadora, nomes_pedido)
     valor_venda_expr = Venda.preco_venda * Venda.quantidade_venda
     saldo_devedor_expr = valor_venda_expr - func.coalesce(Venda.valor_pago, 0)
     filtro_sem_perda = func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA'
@@ -733,6 +742,17 @@ def dashboard():
             ),
             else_=0,
         )), 0).label('pendente'),
+        func.coalesce(func.sum(case(
+            (
+                and_(filtro_sem_perda, Venda.situacao == 'PENDENTE', eh_pedido_venda),
+                valor_venda_expr,
+            ),
+            (
+                and_(filtro_sem_perda, Venda.situacao == 'PARCIAL', eh_pedido_venda),
+                saldo_devedor_expr,
+            ),
+            else_=0,
+        )), 0).label('pendente_pedido'),
         func.coalesce(func.sum(case(
             (
                 and_(filtro_sem_perda, Venda.situacao == 'PAGO'),
@@ -762,7 +782,8 @@ def dashboard():
         filtro_sem_bacalhau_tipo, filtro_sem_bacalhau_nome,
     ).one()
 
-    total_pendente = float(kpis_consolidados.pendente or 0)
+    total_pendente_bruto = float(kpis_consolidados.pendente or 0)
+    total_pendente = total_pendente_bruto - float(kpis_consolidados.pendente_pedido or 0)
     total_pago = float(kpis_consolidados.pago or 0)
     total_lucro = float(kpis_consolidados.lucro or 0)
     total_prejuizo = float(kpis_consolidados.prejuizo or 0)
@@ -841,6 +862,8 @@ def dashboard():
         total_f = float(row.total or 0)
         pago_f = float(row.pago or 0)
         pendente_f = float(row.pendente or 0)
+        if faturadora_eh_pedido(nome, nomes_pedido):
+            pendente_f = 0.0
         if nome in ('', 'NENHUM'):
             avulsas_info = {
                 'total': total_f, 'pago': pago_f,
@@ -1075,7 +1098,9 @@ def dashboard():
                 'qtd_alho': 0, 'qtd_cafe': 0, 'qtd_sacola': 0,
             })
 
-    faturamento_total = float(total_pendente) + float(total_pago)
+    # Faturamento segue o bruto (inclui intermediação PEDIDO). O card
+    # Pendente usa só o que o usuário realmente tem a receber.
+    faturamento_total = float(total_pendente_bruto) + float(total_pago)
     # Radar de recompra é carregado de forma lazy via fetch ao endpoint
     # /api/dashboard/radar_recompra (ver dashboard.html). Mantemos a
     # variável apenas para compatibilidade com possíveis callers do
@@ -1316,8 +1341,14 @@ def api_dashboard_detalhes(filtro):
         if filtro_lower == 'pendente':
             # Inclui PARCIAL para coerência com o KPI 'Financeiro - Pendente'.
             # Vendas parcialmente pagas continuam tendo saldo devedor e
-            # devem aparecer na lista do drill-down.
+            # devem aparecer na lista do drill-down. Fornecedor PEDIDO
+            # fica de fora: esse saldo não é do usuário.
             query = query.filter(Venda.situacao.in_(['PENDENTE', 'PARCIAL']))
+            query = query.filter(
+                ~expr_eh_fornecedor_pedido(
+                    Venda.empresa_faturadora, nomes_fornecedores_pedido(),
+                )
+            )
         elif filtro_lower == 'pago':
             # Inclui PARCIAL: parte do dinheiro já foi recebida, então
             # a venda também conta como pagamento (parcial) — coerente
@@ -1696,11 +1727,13 @@ def api_cobrancas_pendentes():
             # Caminho SQL puro — sem hidratação de objetos.
             valor_venda_expr = Venda.preco_venda * Venda.quantidade_venda
             saldo_dev = valor_venda_expr - func.coalesce(Venda.valor_pago, 0)
+            _nomes_cobranca = nomes_fornecedores_pedido()
             total_db = query_tenant(Venda).with_entities(
                 func.coalesce(func.sum(saldo_dev), 0)
             ).filter(
                 _ini_ano, _fim_ano,
                 Venda.situacao.in_(['PENDENTE', 'PARCIAL']),
+                ~expr_eh_fornecedor_pedido(Venda.empresa_faturadora, _nomes_cobranca),
             ).scalar()
             total = Decimal(str(total_db or 0))
             return jsonify({
@@ -1712,8 +1745,11 @@ def api_cobrancas_pendentes():
             _ini_ano, _fim_ano,
             Venda.situacao.in_(['PENDENTE', 'PARCIAL'])
         ).all()
+        _nomes_cobranca = nomes_fornecedores_pedido()
         total = Decimal('0.00')
         for v in vendas:
+            if faturadora_eh_pedido(v.empresa_faturadora, _nomes_cobranca):
+                continue
             if not _usuario_pode_gerenciar_venda(v):
                 continue
             total += Decimal(str(v.calcular_total() or Decimal('0.00'))) - Decimal(str(getattr(v, 'valor_pago', None) or Decimal('0.00')))

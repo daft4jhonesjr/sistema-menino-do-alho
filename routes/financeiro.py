@@ -28,6 +28,10 @@ from services.auth_utils import tenant_required, _checar_permissao_ou_redirecion
 from services.config_helpers import get_hoje_brasil
 from services.db_utils import empresa_id_atual, query_tenant
 from services.estoque_valoracao import total_valor_estoque
+from services.fornecedor_pedido import (
+    expr_eh_fornecedor_pedido,
+    nomes_fornecedores_pedido,
+)
 
 financeiro_bp = Blueprint('financeiro', __name__)
 
@@ -75,8 +79,10 @@ def _fmt_brl(valor: float) -> str:
 def _soma_vendas_pendentes() -> float:
     """Soma integral a receber: todas as vendas PENDENTE/PARCIAL (qualquer forma).
 
-    Usa ``situacao`` (campo real do modelo). Exclui ``PERDA``. Em PARCIAL
-    considera só o saldo remanescente (face − valor_pago).
+    Usa ``situacao`` (campo real do modelo). Exclui ``PERDA`` e vendas de
+    fornecedor com ``modelo_operacao == 'PEDIDO'`` (recebimento direto da
+    fornecedora). Em PARCIAL considera só o saldo remanescente
+    (face − valor_pago).
     """
     eid = empresa_id_atual()
     face = Venda.preco_venda * Venda.quantidade_venda
@@ -96,6 +102,9 @@ def _soma_vendas_pendentes() -> float:
     q = db.session.query(func.coalesce(func.sum(valor_expr), 0)).filter(
         filtro_sem_perda,
         func.upper(func.coalesce(Venda.situacao, '')).in_(['PENDENTE', 'PARCIAL']),
+        ~expr_eh_fornecedor_pedido(
+            Venda.empresa_faturadora, nomes_fornecedores_pedido(eid),
+        ),
     )
     if eid is not None:
         q = q.filter(Venda.empresa_id == eid)

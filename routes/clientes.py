@@ -53,6 +53,11 @@ from services.cache_utils import limpar_cache_dashboard
 from services.error_utils import erro_json, erro_flash
 from services.config_helpers import registrar_log, _EXTERNAL_TIMEOUT
 from services.vendas_services import _resincronizar_pagamento_venda
+from services.fornecedor_pedido import (
+    expr_eh_fornecedor_pedido,
+    faturadora_eh_pedido,
+    nomes_fornecedores_pedido,
+)
 from services.csv_utils import (
     _msg_linha, _strip_quotes,
     _parse_clientes_raw_tsv, _sanitizar_cnpj_importacao,
@@ -63,8 +68,13 @@ clientes_bp = Blueprint('clientes', __name__)
 
 
 def _vendas_pendentes_e_total(cliente_id):
-    """Retorna (lista de vendas com saldo, total devido Decimal)."""
+    """Retorna (lista de vendas com saldo, total devido Decimal).
+
+    Vendas de fornecedor ``PEDIDO`` não entram: o cliente quita direto
+    com a empresa fornecedora, então não compõem o saldo cobrado daqui.
+    """
     saldo_sql = (Venda.preco_venda * Venda.quantidade_venda) - func.coalesce(Venda.valor_pago, 0)
+    nomes_pedido = nomes_fornecedores_pedido()
     vendas_pendentes = query_tenant(Venda).filter(
         Venda.cliente_id == cliente_id,
         func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA',
@@ -73,6 +83,7 @@ def _vendas_pendentes_e_total(cliente_id):
             Venda.situacao.in_(['PENDENTE', 'PARCIAL']),
             saldo_sql > Decimal('0.01'),
         ),
+        ~expr_eh_fornecedor_pedido(Venda.empresa_faturadora, nomes_pedido),
     ).options(joinedload(Venda.produto)).order_by(Venda.data_venda).all()
 
     total_devido = sum(
@@ -543,7 +554,11 @@ def detalhes_cliente_ano(cliente_id):
 
     # ------------------------------------------------------------------ #
     # 4. Agrupar em pedidos (mesma lógica da tela de vendas)
+    # Fornecedor PEDIDO continua no histórico, mas o saldo devedor
+    # exibido ignora essas linhas (recebimento direto da fornecedora).
     # ------------------------------------------------------------------ #
+    nomes_pedido = nomes_fornecedores_pedido()
+    saldo_pedido_ignorado = _D('0.00')
     pedidos_dict = {}
     for venda in vendas:
         nf_norm = (venda.nf or '').strip()
@@ -565,11 +580,27 @@ def detalhes_cliente_ano(cliente_id):
                 'itens': [],
                 'total_valor': _D('0.00'),
                 'total_pago': _D('0.00'),
+                'saldo_cobravel': _D('0.00'),
+                'linhas_financeiras': 0,
+                'linhas_pedido': 0,
             }
 
         pedido = pedidos_dict[chave]
         total_item = venda.calcular_total() or _D('0.00')
         pago_item = _D(str(venda.valor_pago or 0))
+        eh_perda_linha = (venda.tipo_operacao or 'VENDA').upper() == 'PERDA'
+        eh_pedido_linha = faturadora_eh_pedido(venda.empresa_faturadora, nomes_pedido)
+        if not eh_perda_linha:
+            pedido['linhas_financeiras'] += 1
+            if eh_pedido_linha:
+                pedido['linhas_pedido'] += 1
+                saldo_linha = total_item - pago_item
+                if saldo_linha > 0:
+                    saldo_pedido_ignorado += saldo_linha
+            else:
+                saldo_linha = total_item - pago_item
+                if saldo_linha > 0:
+                    pedido['saldo_cobravel'] += saldo_linha
 
         pedido['itens'].append({
             'produto': venda.produto.nome_produto if venda.produto else 'Produto',
@@ -592,7 +623,16 @@ def detalhes_cliente_ano(cliente_id):
     for pedido in pedidos_dict.values():
         total_v = float(pedido['total_valor'])
         total_p = float(pedido['total_pago'])
-        saldo = max(0.0, total_v - total_p)
+        recebimento_direto = (
+            pedido['linhas_financeiras'] > 0
+            and pedido['linhas_pedido'] == pedido['linhas_financeiras']
+        )
+        if recebimento_direto:
+            saldo = 0.0
+        elif pedido['linhas_pedido'] > 0:
+            saldo = max(0.0, float(pedido['saldo_cobravel']))
+        else:
+            saldo = max(0.0, total_v - total_p)
         compras.append({
             'id': pedido['id'],
             'data_venda': pedido['data_venda'],
@@ -606,14 +646,20 @@ def detalhes_cliente_ano(cliente_id):
             'total_valor': total_v,
             'total_pago': total_p,
             'saldo_devedor': saldo,
+            'recebimento_direto': recebimento_direto,
         })
 
     # ------------------------------------------------------------------ #
     # 5. Resumo anual
+    # total_comprado / total_pago seguem o histórico completo.
+    # total_pendente tira o saldo das vendas PEDIDO.
     # ------------------------------------------------------------------ #
     total_comprado = sum(c['total_valor'] for c in compras)
     total_pago_ano = sum(c['total_pago'] for c in compras)
-    total_pendente_ano = max(0.0, total_comprado - total_pago_ano)
+    total_pendente_ano = max(
+        0.0,
+        total_comprado - total_pago_ano - float(saldo_pedido_ignorado),
+    )
 
     # ------------------------------------------------------------------ #
     # 6. Dados do cliente
@@ -1339,7 +1385,8 @@ def receber_lote_cliente(id):
 
     Fluxo:
         1. Busca vendas PENDENTE/PARCIAL do cliente, da mais antiga para a
-           mais nova (FIFO). Pula vendas marcadas como PERDA.
+           mais nova (FIFO). Pula vendas marcadas como PERDA e vendas de
+           fornecedor com modelo PEDIDO (o pagamento é da fornecedora).
         2. Para cada venda enquanto sobrar dinheiro, calcula o quanto pode
            ser abatido (até o saldo devedor) e cria um ``LancamentoCaixa``
            ENTRADA com descrição
@@ -1428,6 +1475,8 @@ def receber_lote_cliente(id):
 
     valor_restante = Decimal(str(valor_recebido or Decimal('0.00')))
     vendas_afetadas = []
+    nomes_pedido = nomes_fornecedores_pedido()
+    pulou_pedido = False
 
     try:
         # Pré-formata o valor TOTAL pago pelo cliente em formato BR ("20.000,00").
@@ -1447,6 +1496,9 @@ def receber_lote_cliente(id):
                 break
 
             if str(getattr(venda, 'tipo_operacao', 'VENDA') or 'VENDA').upper() == 'PERDA':
+                continue
+            if faturadora_eh_pedido(getattr(venda, 'empresa_faturadora', None), nomes_pedido):
+                pulou_pedido = True
                 continue
 
             valor_pago_atual = Decimal(str(venda.valor_pago or Decimal('0.00')))
@@ -1542,10 +1594,16 @@ def receber_lote_cliente(id):
         return redirect(url_for('clientes.listar_clientes'))
 
     if not vendas_afetadas:
-        msg_vazio = (
-            f'Nenhuma venda em aberto encontrada para {cliente.nome_cliente}. '
-            'Nenhum lançamento foi criado.'
-        )
+        if pulou_pedido:
+            msg_vazio = (
+                f'Nenhuma venda em aberto de {cliente.nome_cliente} é recebida por você. '
+                'Pedidos de fornecedor no modelo PEDIDO são quitados direto com a empresa fornecedora.'
+            )
+        else:
+            msg_vazio = (
+                f'Nenhuma venda em aberto encontrada para {cliente.nome_cliente}. '
+                'Nenhum lançamento foi criado.'
+            )
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.is_json:
             return jsonify({'success': False, 'error': msg_vazio}), 200
         flash(msg_vazio, 'warning')
