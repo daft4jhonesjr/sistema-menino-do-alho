@@ -52,7 +52,10 @@ from services.db_utils import query_tenant, empresa_id_atual
 from services.cache_utils import limpar_cache_dashboard
 from services.error_utils import erro_json, erro_flash
 from services.config_helpers import registrar_log, _EXTERNAL_TIMEOUT
-from services.vendas_services import _resincronizar_pagamento_venda
+from services.vendas_services import (
+    _resincronizar_pagamento_venda,
+    _propagar_quitacao_para_irmas,
+)
 from services.fornecedor_pedido import (
     expr_eh_fornecedor_pedido,
     faturadora_eh_pedido,
@@ -75,9 +78,10 @@ def _chave_pedido_venda(venda):
 def _pedido_financeiro_quitado(linhas):
     """True se o pedido consolidado já está quitado (PAGO).
 
-    Espelha a regra da listagem de Vendas: todas as filhas financeiras
-    com ``situacao == 'PAGO'`` **ou** a soma de ``valor_pago`` cobre a
-    face do grupo (tolerância de 1 centavo).
+    Regras (alinhadas ao Dashboard/Balanço):
+      * qualquer filha financeira ``PAGO`` (NF compartilhada) → quitado;
+      * **ou** todas as filhas ``PAGO``;
+      * **ou** a soma de ``valor_pago`` cobre a face do grupo (tol. 1 centavo).
     """
     financeiras = [
         v for v in (linhas or [])
@@ -86,6 +90,8 @@ def _pedido_financeiro_quitado(linhas):
     if not financeiras:
         return False
     situacoes = [str(v.situacao or '').strip().upper() for v in financeiras]
+    if any(s == 'PAGO' for s in situacoes):
+        return True
     if all(s == 'PAGO' for s in situacoes):
         return True
     total_face = sum(
@@ -1635,9 +1641,12 @@ def receber_lote_cliente(id):
         # Resync de TODAS as vendas afetadas: fonte única da verdade para
         # valor_pago e situacao. Garante que o badge laranja "Saldo devedor"
         # apareça na listagem de Vendas para PARCIAIS e que PAGOs sumam do
-        # filtro "Pendentes".
+        # filtro "Pendentes". Depois propaga quitação às irmãs do pedido
+        # (NF) para não deixar filha presa em PENDENTE.
         for venda in vendas_afetadas:
             _resincronizar_pagamento_venda(venda)
+        for venda in vendas_afetadas:
+            _propagar_quitacao_para_irmas(venda)
 
         db.session.commit()
         limpar_cache_dashboard()

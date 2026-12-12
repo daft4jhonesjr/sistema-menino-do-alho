@@ -6875,6 +6875,66 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
             app.logger.error(
                 'Saneamento valor_pago/situacao=PAGO falhou: %s', e_heal_pago
             )
+        # Saneamento único v2: (a) PENDENTE/PARCIAL já cobertas por
+        # valor_pago → PAGO; (b) irmãs PENDENTE/PARCIAL de pedido com
+        # outra linha PAGO (mesma empresa+cliente+data+NF) → PAGO.
+        # Corrige #1891 JNS NF 12456 no Dashboard/Balanço.
+        try:
+            db.session.execute(text(
+                "CREATE TABLE IF NOT EXISTS schema_meta (chave VARCHAR(120) PRIMARY KEY)"
+            ))
+            db.session.commit()
+            _chave_heal_irmas = 'saneamento_irmas_pendente_pedido_pago_v1'
+            ja_sanou_irmas = db.session.execute(
+                text("SELECT 1 FROM schema_meta WHERE chave = :chave"),
+                {'chave': _chave_heal_irmas},
+            ).first()
+            if not ja_sanou_irmas:
+                resultado_heal_cobertas = db.session.execute(text(
+                    "UPDATE vendas SET situacao = 'PAGO', "
+                    "valor_pago = (preco_venda * quantidade_venda) "
+                    "WHERE upper(coalesce(situacao, '')) IN ('PENDENTE', 'PARCIAL') "
+                    "AND upper(coalesce(tipo_operacao, 'VENDA')) != 'PERDA' "
+                    "AND (preco_venda * quantidade_venda) > 0 "
+                    "AND coalesce(valor_pago, 0) >= "
+                    "    ((preco_venda * quantidade_venda) - 0.01)"
+                ))
+                # UPDATE correlacionado (SQLite + Postgres): sem alias na
+                # tabela alvo — referencia ``vendas.col`` no EXISTS.
+                resultado_heal_irmas = db.session.execute(text(
+                    "UPDATE vendas SET situacao = 'PAGO', "
+                    "valor_pago = (preco_venda * quantidade_venda) "
+                    "WHERE upper(coalesce(situacao, '')) IN ('PENDENTE', 'PARCIAL') "
+                    "AND upper(coalesce(tipo_operacao, 'VENDA')) != 'PERDA' "
+                    "AND nf IS NOT NULL AND trim(nf) != '' "
+                    "AND EXISTS ("
+                    "  SELECT 1 FROM vendas AS irma "
+                    "  WHERE irma.empresa_id = vendas.empresa_id "
+                    "    AND irma.cliente_id = vendas.cliente_id "
+                    "    AND irma.data_venda = vendas.data_venda "
+                    "    AND irma.nf = vendas.nf "
+                    "    AND irma.id != vendas.id "
+                    "    AND upper(coalesce(irma.situacao, '')) = 'PAGO' "
+                    "    AND upper(coalesce(irma.tipo_operacao, 'VENDA')) != 'PERDA'"
+                    ")"
+                ))
+                db.session.execute(
+                    text("INSERT INTO schema_meta (chave) VALUES (:chave)"),
+                    {'chave': _chave_heal_irmas},
+                )
+                db.session.commit()
+                app.logger.info(
+                    'Saneamento irmãs/quitadas: %s coberta(s) por valor_pago, '
+                    '%s irmã(s) de pedido PAGO corrigida(s).',
+                    getattr(resultado_heal_cobertas, 'rowcount', 0),
+                    getattr(resultado_heal_irmas, 'rowcount', 0),
+                )
+        except Exception as e_heal_irmas:
+            db.session.rollback()
+            app.logger.error(
+                'Saneamento irmãs PENDENTE de pedido PAGO falhou: %s',
+                e_heal_irmas,
+            )
         # Jhones sempre admin; criar se não existir.
         # IMPORTANTE: NUNCA logar a senha gerada — em produção o log da Render
         # fica acessível via painel e isso é um vazamento. Exigimos que o
@@ -7365,6 +7425,102 @@ def _garantir_valor_pago_se_pago(venda):
     return True
 
 
+def _promover_venda_se_quitada(venda):
+    """Se ``valor_pago`` cobre a face, promove ``situacao`` para ``PAGO``.
+
+    Também normaliza ``valor_pago`` para exatamente ``calcular_total()``.
+    Ignora ``PERDA`` e totais ≤ 0. NÃO faz commit.
+
+    Returns:
+        bool: True se alterou ``situacao`` e/ou ``valor_pago``.
+    """
+    if venda is None:
+        return False
+    if str(getattr(venda, 'tipo_operacao', '') or '').strip().upper() == 'PERDA':
+        return False
+    try:
+        valor_total = Decimal(str(venda.calcular_total() or Decimal('0.00')))
+    except Exception:
+        return False
+    if valor_total <= Decimal('0.00'):
+        return False
+    valor_pago = Decimal(str(getattr(venda, 'valor_pago', None) or Decimal('0.00')))
+    if valor_pago < (valor_total - Decimal('0.01')):
+        return False
+    alterou = False
+    if str(getattr(venda, 'situacao', '') or '').strip().upper() != 'PAGO':
+        venda.situacao = 'PAGO'
+        alterou = True
+    if valor_pago != valor_total:
+        venda.valor_pago = valor_total
+        alterou = True
+    return alterou
+
+
+def _propagar_quitacao_para_irmas(venda):
+    """Se o pedido está quitado, marca TODAS as linhas financeiras como ``PAGO``.
+
+    Critérios de quitação do grupo (``empresa_id`` + cliente + data + NF):
+      * qualquer irmã financeira já ``PAGO``; **ou**
+      * soma de ``valor_pago`` cobre a face do pedido (tol. 1 centavo).
+
+    Só propaga quando a NF está preenchida (evita agrupar vendas avulsas
+    do mesmo dia). Linhas ``PERDA`` são ignoradas. NÃO faz commit.
+
+    Returns:
+        int: quantidade de linhas alteradas.
+    """
+    if venda is None or getattr(venda, 'id', None) is None:
+        return 0
+    _promover_venda_se_quitada(venda)
+
+    nf_norm = str(getattr(venda, 'nf', None) or '').strip()
+    if not nf_norm:
+        return 1 if _garantir_valor_pago_se_pago(venda) else 0
+
+    try:
+        linhas = _vendas_do_pedido(venda)
+    except Exception:
+        linhas = [venda]
+
+    financeiras = [
+        v for v in (linhas or [])
+        if str(getattr(v, 'tipo_operacao', 'VENDA') or 'VENDA').strip().upper() != 'PERDA'
+    ]
+    if not financeiras:
+        return 0
+
+    for v in financeiras:
+        _promover_venda_se_quitada(v)
+
+    situacoes = [str(v.situacao or '').strip().upper() for v in financeiras]
+    alguma_pago = any(s == 'PAGO' for s in situacoes)
+    total_face = sum(
+        Decimal(str(v.calcular_total() or Decimal('0.00'))) for v in financeiras
+    )
+    total_pago = sum(
+        Decimal(str(getattr(v, 'valor_pago', None) or Decimal('0.00')))
+        for v in financeiras
+    )
+    pedido_quitado = alguma_pago or (
+        total_face > Decimal('0.00')
+        and total_pago >= (total_face - Decimal('0.01'))
+    )
+    if not pedido_quitado:
+        return 0
+
+    alteradas = 0
+    for v in financeiras:
+        face = Decimal(str(v.calcular_total() or Decimal('0.00')))
+        sit = str(v.situacao or '').strip().upper()
+        pago = Decimal(str(getattr(v, 'valor_pago', None) or Decimal('0.00')))
+        if sit != 'PAGO' or pago < (face - Decimal('0.01')):
+            v.situacao = 'PAGO'
+            v.valor_pago = face
+            alteradas += 1
+    return alteradas
+
+
 def _resincronizar_pagamento_venda(venda):
     """Recalcula ``valor_pago`` e ``situacao`` de uma Venda a partir do zero.
 
@@ -7438,6 +7594,7 @@ def _resincronizar_pagamento_venda(venda):
             # pode classificar PAGO com valor_pago ligeiramente abaixo da face).
             if total_pago < valor_total_venda:
                 venda.valor_pago = valor_total_venda
+        _promover_venda_se_quitada(venda)
         return True
     except Exception:
         # Não engole o erro silenciosamente: re-levanta para o caller
@@ -7515,9 +7672,11 @@ def _resincronizar_pagamento_venda_seguro(venda):
             if novo_valor_pago >= (valor_total - Decimal('0.01')):
                 venda.valor_pago = valor_total
                 venda.situacao = 'PAGO'
+                _promover_venda_se_quitada(venda)
                 return True
             if novo_valor_pago > valor_pago_atual:
                 venda.valor_pago = novo_valor_pago
+                _promover_venda_se_quitada(venda)
                 return True
             return False
 
@@ -7529,6 +7688,7 @@ def _resincronizar_pagamento_venda_seguro(venda):
             venda.situacao = 'PAGO'
         else:
             venda.situacao = 'PARCIAL'
+        _promover_venda_se_quitada(venda)
         return True
     except Exception:
         raise

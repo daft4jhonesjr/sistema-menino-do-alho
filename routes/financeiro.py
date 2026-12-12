@@ -32,6 +32,10 @@ from services.fornecedor_pedido import (
     expr_eh_fornecedor_pedido,
     nomes_fornecedores_pedido,
 )
+from services.pendencias_financeiras import (
+    filtros_linha_pendente_cobravel,
+    saldo_aberto_expr,
+)
 
 financeiro_bp = Blueprint('financeiro', __name__)
 
@@ -77,31 +81,15 @@ def _fmt_brl(valor: float) -> str:
 
 
 def _soma_vendas_pendentes() -> float:
-    """Soma integral a receber: todas as vendas PENDENTE/PARCIAL (qualquer forma).
+    """Soma a receber: linhas PENDENTE/PARCIAL com saldo real > 0.01.
 
-    Usa ``situacao`` (campo real do modelo). Exclui ``PERDA`` e vendas de
-    fornecedor com ``modelo_operacao == 'PEDIDO'`` (recebimento direto da
-    fornecedora). Em PARCIAL considera só o saldo remanescente
-    (face − valor_pago).
+    Exclui ``PERDA``, fornecedor ``PEDIDO`` e linhas cuja NF já tem irmã
+    ``PAGO`` (pedido consolidado quitado com filha dessincronizada).
     """
     eid = empresa_id_atual()
-    face = Venda.preco_venda * Venda.quantidade_venda
-    saldo = face - func.coalesce(Venda.valor_pago, 0)
-    filtro_sem_perda = func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA'
-    valor_expr = case(
-        (func.upper(func.coalesce(Venda.situacao, '')) == 'PENDENTE', face),
-        (
-            and_(
-                func.upper(func.coalesce(Venda.situacao, '')) == 'PARCIAL',
-                saldo > 0,
-            ),
-            saldo,
-        ),
-        else_=0,
-    )
-    q = db.session.query(func.coalesce(func.sum(valor_expr), 0)).filter(
-        filtro_sem_perda,
-        func.upper(func.coalesce(Venda.situacao, '')).in_(['PENDENTE', 'PARCIAL']),
+    saldo = saldo_aberto_expr(Venda)
+    q = db.session.query(func.coalesce(func.sum(saldo), 0)).filter(
+        *filtros_linha_pendente_cobravel(Venda),
         ~expr_eh_fornecedor_pedido(
             Venda.empresa_faturadora, nomes_fornecedores_pedido(eid),
         ),

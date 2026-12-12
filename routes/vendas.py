@@ -112,6 +112,12 @@ from services.vendas_services import (
     _produto_com_lock,
     _resincronizar_pagamento_venda,
     _garantir_valor_pago_se_pago,
+    _propagar_quitacao_para_irmas,
+)
+from services.pendencias_financeiras import (
+    expr_tem_irma_pago,
+    filtros_linha_pendente_cobravel,
+    saldo_aberto_expr,
 )
 from services.estoque_fifo import alocar_baixa_fifo
 from services.csv_utils import (
@@ -1554,7 +1560,9 @@ def _agregar_graficos_situacao_e_pendentes(query_factory, eh_pedido_sql):
     eh_parcial = situacao_norm == 'PARCIAL'
     eh_pago = situacao_norm == 'PAGO'
     fatia_aberta = situacao_norm.in_(('PENDENTE', 'PARCIAL'))
-    recebivel = and_(filtro_perda, ~eh_pedido_sql)
+    # Linha com irmã PAGO no mesmo pedido (NF) não entra no a receber.
+    sem_irma_pago = ~expr_tem_irma_pago(Venda)
+    recebivel = and_(filtro_perda, ~eh_pedido_sql, sem_irma_pago, saldo_aberto_expr > 0.01)
     saldo_a_receber = case((recebivel, saldo_aberto_expr), else_=0)
     pago_de_parcial = case(
         (and_(eh_parcial, recebivel), valor_pago_efetivo),
@@ -1579,7 +1587,13 @@ def _agregar_graficos_situacao_e_pendentes(query_factory, eh_pedido_sql):
         ),
     )
     conta_situacao = case(
-        (and_(fatia_aberta, or_(eh_pedido_sql, saldo_aberto_expr <= 0)), 0),
+        (
+            and_(
+                fatia_aberta,
+                or_(eh_pedido_sql, saldo_aberto_expr <= 0, ~sem_irma_pago),
+            ),
+            0,
+        ),
         else_=1,
     )
 
@@ -1621,9 +1635,8 @@ def _agregar_graficos_situacao_e_pendentes(query_factory, eh_pedido_sql):
 
     rows_pendentes = (
         query_factory()
-        .filter(situacao_norm.in_(('PENDENTE', 'PARCIAL')))
+        .filter(*filtros_linha_pendente_cobravel(Venda))
         .filter(~eh_pedido_sql)
-        .filter(saldo_aberto_expr > 0)
         .with_entities(
             Venda.forma_pagamento,
             func.count(Venda.id),
@@ -1704,23 +1717,15 @@ def listar_vendas():
     # ------------------------------------------------------------------
     _nomes_pedido = nomes_fornecedores_pedido()
     _eh_pedido_sql = expr_eh_fornecedor_pedido(Venda.empresa_faturadora, _nomes_pedido)
-    _valor_face_expr = Venda.preco_venda * Venda.quantidade_venda
-    _saldo_devedor_expr = _valor_face_expr - func.coalesce(Venda.valor_pago, 0)
-    _filtro_sem_perda = func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA'
+    _saldo_devedor_expr = saldo_aberto_expr(Venda)
+    _filtros_pendente = filtros_linha_pendente_cobravel(Venda)
     _q_totais = db.session.query(
         func.coalesce(
             func.sum(
                 case(
                     (
-                        and_(
-                            _filtro_sem_perda,
-                            Venda.situacao.in_(['PENDENTE', 'PARCIAL']),
-                            ~_eh_pedido_sql,
-                        ),
-                        case(
-                            (_saldo_devedor_expr > 0, _saldo_devedor_expr),
-                            else_=0,
-                        ),
+                        and_(*_filtros_pendente, ~_eh_pedido_sql),
+                        _saldo_devedor_expr,
                     ),
                     else_=0,
                 )
@@ -2789,8 +2794,7 @@ def exportar_relatorio_vendas():
     if filtro_empresa != 'TODAS':
         query = query.filter(func.upper(func.coalesce(Venda.empresa_faturadora, 'NENHUM')) == filtro_empresa)
     if filtro_a_receber:
-        query = query.filter(func.upper(func.coalesce(Venda.situacao, '')).in_(['PENDENTE', 'PARCIAL']))
-        query = query.filter(func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA')
+        query = query.filter(*filtros_linha_pendente_cobravel(Venda))
         query = query.join(Produto, Venda.produto_id == Produto.id).filter(
             ~Produto.tipo.ilike('%BACALHAU%'),
             ~Produto.nome_produto.ilike('%BACALHAU%'),
@@ -4342,9 +4346,11 @@ def editar_venda(id):
                         continue
                     v_alvo.situacao = 'PAGO'
                     _garantir_valor_pago_se_pago(v_alvo)
+                _propagar_quitacao_para_irmas(venda)
             else:
                 for v_alvo in vendas_do_pedido_alvo:
                     _garantir_valor_pago_se_pago(v_alvo)
+                    _propagar_quitacao_para_irmas(v_alvo)
 
             db.session.commit()
 
@@ -4583,6 +4589,8 @@ def atualizar_status_venda(id_venda):
             _garantir_valor_pago_se_pago(v)
         else:
             v.valor_pago = Decimal('0.00')
+    if novo == 'PAGO':
+        _propagar_quitacao_para_irmas(venda)
     # --- INTEGRAÇÃO COM CAIXA (PILOTO AUTOMÁTICO V4) ---
     lancamentos_existentes = query_tenant(LancamentoCaixa).filter(
         LancamentoCaixa.descricao.like(f"Venda #{venda.id} -%")
@@ -4706,6 +4714,7 @@ def atualizar_situacao_rapida(id):
             valor_total = Decimal(str(venda.calcular_total() or Decimal('0.00')))
             venda.valor_pago = valor_total
             _garantir_valor_pago_se_pago(venda)
+            _propagar_quitacao_para_irmas(venda)
             # Cria lançamento no caixa só se ainda não existir um casando
             # ``Venda #N -%``. Evita duplicar quando o usuário alterna o
             # select PAGO → PAGO (idempotência defensiva).
@@ -5990,6 +5999,8 @@ def vendas_editar_massa():
                     _garantir_valor_pago_se_pago(item)
                 elif nova == 'PENDENTE':
                     item.valor_pago = Decimal('0.00')
+            if nova == 'PAGO' and financeiras:
+                _propagar_quitacao_para_irmas(financeiras[0])
 
             if nova == 'PARCIAL':
                 continue

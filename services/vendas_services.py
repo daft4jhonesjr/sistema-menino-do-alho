@@ -31,6 +31,11 @@ Estas funções são **inerentemente cross-blueprint** — usadas por
 * ``_garantir_valor_pago_se_pago(venda)`` — se ``situacao == 'PAGO'``
   e ``valor_pago`` está abaixo da face, sobe ``valor_pago`` para
   ``calcular_total()``. Use após rotas que consolidam quitação.
+* ``_promover_venda_se_quitada(venda)`` — se ``valor_pago`` cobre a
+  face, promove ``situacao`` para ``PAGO``.
+* ``_propagar_quitacao_para_irmas(venda)`` — se o pedido (NF) está
+  quitado / tem irmã ``PAGO``, marca todas as linhas financeiras
+  do grupo como ``PAGO`` com ``valor_pago = face``.
 """
 
 from app import (
@@ -40,6 +45,8 @@ from app import (
     _resincronizar_pagamento_venda,
     _resincronizar_pagamento_venda_seguro,
     _garantir_valor_pago_se_pago,
+    _promover_venda_se_quitada,
+    _propagar_quitacao_para_irmas,
 )
 
 __all__ = [
@@ -49,4 +56,6 @@ __all__ = [
     '_resincronizar_pagamento_venda',
     '_resincronizar_pagamento_venda_seguro',
     '_garantir_valor_pago_se_pago',
+    '_promover_venda_se_quitada',
+    '_propagar_quitacao_para_irmas',
 ]
