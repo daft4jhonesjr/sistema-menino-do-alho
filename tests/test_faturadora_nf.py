@@ -6,12 +6,16 @@ from datetime import date, datetime
 from types import SimpleNamespace
 
 from services.faturadora import (
+    cnpj_documento_compativel_com_venda,
     grupo_dentro_limite_transferencia,
     identificar_faturadora_documento,
+    mesma_chave_composta_venda,
     montar_chaves_transferencia,
     mesma_faturadora,
     normalizar_empresa_faturadora,
     obter_raiz_cnpj_cliente,
+    raiz_cnpj_valida,
+    resolver_candidatas_por_cnpj_documento,
     resolver_candidatas_por_faturadora,
 )
 
@@ -278,6 +282,14 @@ class TestResolverVinculo(unittest.TestCase):
         self.assertIn('DESTAK', msg)
         self.assertIn('PATY', msg)
 
+    def test_sem_emitente_soberana_e_paty_bloqueia(self):
+        vendas = [_venda('SOBERANA'), _venda('PATY')]
+        filtradas, ambiguo, msg = resolver_candidatas_por_faturadora(vendas, '')
+        self.assertEqual(filtradas, [])
+        self.assertTrue(ambiguo)
+        self.assertIn('SOBERANA', msg)
+        self.assertIn('PATY', msg)
+
     def test_sem_conflito_mantem_o_vinculo_antigo(self):
         vendas = [_venda('DESTAK'), _venda('DESTAK EMBALAGEM LTDA')]
         filtradas, ambiguo, msg = resolver_candidatas_por_faturadora(vendas, '')
@@ -292,6 +304,73 @@ class TestResolverVinculo(unittest.TestCase):
         self.assertFalse(ambiguo)
         self.assertIn('PATY', msg)
         self.assertIn('DESTAK', msg)
+
+
+def _venda_com_cliente(fat, cnpj, venda_id=1, cliente_id=1, nf='0007'):
+    return SimpleNamespace(
+        id=venda_id,
+        nf=nf,
+        empresa_faturadora=fat,
+        cliente_id=cliente_id,
+        cliente=SimpleNamespace(id=cliente_id, cnpj=cnpj),
+    )
+
+
+_CNPJ_BONTEMPO = '12.345.678/0001-90'
+_CNPJ_CA_RIBEIRO = '98.765.432/0001-10'
+
+
+class TestChaveCompostaCnpj(unittest.TestCase):
+    def test_raiz_cnpj_valida(self):
+        self.assertEqual(raiz_cnpj_valida(_CNPJ_CA_RIBEIRO), '98765432')
+        self.assertEqual(raiz_cnpj_valida('00000000000000'), '')
+        self.assertEqual(raiz_cnpj_valida(None), '')
+
+    def test_paty_c_a_ribeiro_nao_cai_na_soberana_bontempo(self):
+        bontempo = _venda_com_cliente('SOBERANA', _CNPJ_BONTEMPO, 1, 10, '0007')
+        ca_ribeiro = _venda_com_cliente('PATY', _CNPJ_CA_RIBEIRO, 2, 20, '7')
+        vendas = [bontempo, ca_ribeiro]
+
+        por_fat, amb, _ = resolver_candidatas_por_faturadora(vendas, 'PATY')
+        self.assertFalse(amb)
+        self.assertEqual(por_fat, [ca_ribeiro])
+
+        por_cnpj, _, msg = resolver_candidatas_por_cnpj_documento(
+            vendas, _CNPJ_CA_RIBEIRO,
+        )
+        self.assertEqual(por_cnpj, [ca_ribeiro])
+        self.assertEqual(msg, '')
+
+        # Mesmo se a faturadora falhar e sobrar só a SOBERANA, o CNPJ bloqueia.
+        so_soberana, _, msg_bloq = resolver_candidatas_por_cnpj_documento(
+            [bontempo], _CNPJ_CA_RIBEIRO,
+        )
+        self.assertEqual(so_soberana, [])
+        self.assertIn('Documentos Recém-Chegados', msg_bloq)
+
+        ok, motivo = cnpj_documento_compativel_com_venda(_CNPJ_CA_RIBEIRO, bontempo)
+        self.assertFalse(ok)
+        self.assertIn('98765432', motivo)
+        self.assertIn('12345678', motivo)
+
+    def test_sem_cnpj_no_documento_nao_filtra(self):
+        vendas = [
+            _venda_com_cliente('SOBERANA', _CNPJ_BONTEMPO, 1, 10),
+            _venda_com_cliente('PATY', _CNPJ_CA_RIBEIRO, 2, 20),
+        ]
+        filtradas, ambiguo, msg = resolver_candidatas_por_cnpj_documento(vendas, None)
+        self.assertEqual(filtradas, vendas)
+        self.assertFalse(ambiguo)
+        self.assertEqual(msg, '')
+
+    def test_mesma_chave_composta_exige_nf_fat_e_raiz(self):
+        a = _venda_com_cliente('PATY', _CNPJ_JNS, 1, 1, '0007')
+        b = _venda_com_cliente('PATY', _CNPJ_JNS_FILIAL, 2, 2, '7')
+        c = _venda_com_cliente('SOBERANA', _CNPJ_JNS, 3, 3, '0007')
+        d = _venda_com_cliente('PATY', _CNPJ_OUTRA, 4, 4, '0007')
+        self.assertTrue(mesma_chave_composta_venda(a, b))
+        self.assertFalse(mesma_chave_composta_venda(a, c))
+        self.assertFalse(mesma_chave_composta_venda(a, d))
 
 
 if __name__ == '__main__':

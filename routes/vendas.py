@@ -4933,12 +4933,12 @@ def api_pedidos():
 
 
 def _nf_chave_doc(nf):
-    """Normaliza número de NF para comparação (só dígitos quando houver)."""
+    """Normaliza número de NF para comparação (``0007`` ≡ ``7``)."""
+    from services.faturadora import nf_normalizada
     s = (nf or '').strip()
     if not s or s == '-':
         return ''
-    digits = re.sub(r'\D', '', s)
-    return digits if digits else s
+    return nf_normalizada(s)
 
 
 def _caminho_em_branco(caminho):
@@ -4962,10 +4962,20 @@ def _documento_existe_para_caminho(caminho):
 def _documento_serve_raiz_cliente(doc, venda_atual, raiz_atual):
     """True se o PDF pode ser copiado para uma venda desta raiz de CNPJ.
 
-    Documento sem venda dona (órfão na fila) não tem cliente de origem
-    para comparar. Documento já ligado a uma venda só serve se essa
-    venda for do mesmo tenant e da mesma raiz (matriz/filial).
+    Se o OCR extraiu CNPJ de destinatário/pagador e a venda alvo tem raiz
+    real, exige coincidência (impede clonar NF/boleto de outro cliente).
+    Documento já ligado a uma venda só serve se essa venda for do mesmo
+    tenant e da mesma raiz (matriz/filial). Órfão sem CNPJ no PDF permanece
+    elegível quando a faturadora já foi validada à parte.
     """
+    from services.faturadora import raiz_cnpj_valida
+
+    raiz_doc = raiz_cnpj_valida(getattr(doc, 'cnpj', None))
+    raiz_alvo = (raiz_atual or '').strip()
+    if raiz_doc and raiz_alvo and not raiz_alvo.startswith('SEM_CNPJ'):
+        if raiz_doc != raiz_alvo:
+            return False
+
     vid = getattr(doc, 'venda_id', None)
     if not vid:
         return True

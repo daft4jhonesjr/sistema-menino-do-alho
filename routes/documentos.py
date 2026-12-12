@@ -90,6 +90,8 @@ from services.files_utils import _deletar_cloudinary_seguro
 from services.vendas_services import _vendas_do_pedido
 from services.faturadora import (
     grupo_dentro_limite_transferencia,
+    mesma_chave_composta_venda,
+    nf_normalizada,
     normalizar_empresa_faturadora,
     obter_raiz_cnpj_cliente,
     qtd_pedidos_transferencia,
@@ -1877,11 +1879,10 @@ def vincular_documento_venda(id):
             ler_vencimento=is_boleto and data_venc_boleto is None,
         )
 
-        # Cascata por NF + empresa faturadora + raiz do CNPJ do cliente:
-        # replica o arquivo nas outras vendas do tenant com o mesmo número,
-        # a mesma faturadora e a mesma raiz (matriz/filial, 8 dígitos).
-        # NF igual de outra faturadora ou de outra empresa fica de fora.
-        # No máximo 3 pedidos distintos (origem + filiais).
+        # Cascata por chave composta: NF normalizada + empresa faturadora
+        # + raiz do CNPJ do cliente (matriz/filial). NF igual de outra
+        # faturadora ou de outro cliente fica de fora. No máximo 3 pedidos
+        # distintos (origem + filiais).
         nf_venda = (venda.nf or '').strip()
         fat_origem = normalizar_empresa_faturadora(venda.empresa_faturadora)
         raiz_origem = obter_raiz_cnpj_cliente(venda)
@@ -1889,7 +1890,6 @@ def vincular_documento_venda(id):
         ignoradas_faturadora = 0
         ignoradas_raiz = 0
         if nf_venda and nf_venda != '-':
-            nf_digits = re.sub(r'\D', '', nf_venda) or nf_venda
             candidatas = (
                 query_tenant(Venda)
                 .options(joinedload(Venda.cliente))
@@ -1902,23 +1902,23 @@ def vincular_documento_venda(id):
                 .all()
             )
             ids_pedido = {getattr(v, 'id', None) for v in vendas_pedido}
+            nf_origem_norm = nf_normalizada(nf_venda)
             irmas = []
             for outra in candidatas:
                 if outra.id in ids_pedido:
                     continue
-                nf_outra = (outra.nf or '').strip()
-                nf_outra_key = re.sub(r'\D', '', nf_outra) or nf_outra
-                if nf_outra_key != nf_digits:
-                    continue
                 if getattr(outra, 'empresa_id', None) != eid_origem:
+                    continue
+                if mesma_chave_composta_venda(venda, outra):
+                    irmas.append(outra)
+                    continue
+                # Auditoria: mesma NF normalizada, mas faturadora ou raiz diverge.
+                if nf_normalizada(outra.nf) != nf_origem_norm:
                     continue
                 if normalizar_empresa_faturadora(outra.empresa_faturadora) != fat_origem:
                     ignoradas_faturadora += 1
-                    continue
-                if obter_raiz_cnpj_cliente(outra) != raiz_origem:
+                elif obter_raiz_cnpj_cliente(outra) != raiz_origem:
                     ignoradas_raiz += 1
-                    continue
-                irmas.append(outra)
 
             # 2 ou 3 pedidos: transferência. Acima disso não propaga.
             _grupo_irmaos = [venda, *irmas]

@@ -84,9 +84,11 @@ import pdfplumber
 import cloudinary
 import cloudinary.uploader
 from services.faturadora import (
+    cnpj_documento_compativel_com_venda,
     identificar_faturadora_documento,
     normalizar_empresa_faturadora,
     obter_raiz_cnpj_cliente,
+    resolver_candidatas_por_cnpj_documento,
     resolver_candidatas_por_faturadora,
 )
 import smtplib
@@ -2382,6 +2384,7 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
             _vendas_extras = []   # filiais extras na mesma NF e faturadora (máx. 3)
             _bloqueio_faturadora = False
             _fat_doc = ''
+            _cnpj_doc = None
             nf = dados_extraidos.get('numero_nf')
             # LOG DETALHADO: Início da análise
             _log_detalhado(f"\n{'='*80}")
@@ -2436,6 +2439,29 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                         app.logger.warning("[vinculo-faturadora] %s: %s", arquivo, _msg_fat)
                         resultado['mensagens'].append(f"⚠️ {_msg_fat}")
                         vendas_candidatas = []
+
+                    # Chave composta: NF + faturadora + raiz do CNPJ do
+                    # destinatário/pagador. Impede NF 0007 da PATY (C A RIBEIRO)
+                    # cair no pedido 0007 da SOBERANA (BONTEMPO), e vice-versa.
+                    _cnpj_doc = (
+                        (dados_extraidos.get('cnpj') if dados_extraidos else None)
+                        or (getattr(documento, 'cnpj', None) if documento else None)
+                    )
+                    _antes_cnpj = len(vendas_candidatas)
+                    vendas_candidatas, _amb_cnpj, _msg_cnpj = resolver_candidatas_por_cnpj_documento(
+                        vendas_candidatas, _cnpj_doc,
+                    )
+                    if _msg_cnpj and not vendas_candidatas:
+                        _bloqueio_faturadora = True
+                        _log_detalhado(f"⚠️ {_msg_cnpj}")
+                        app.logger.warning("[vinculo-cnpj] %s: %s", arquivo, _msg_cnpj)
+                        resultado['mensagens'].append(f"⚠️ {_msg_cnpj}")
+                        vendas_candidatas = []
+                    elif _antes_cnpj != len(vendas_candidatas):
+                        _log_detalhado(
+                            f"Filtro CNPJ destinatário: {_antes_cnpj} → "
+                            f"{len(vendas_candidatas)} venda(s) candidata(s)."
+                        )
 
                     # Log das variantes tentadas (para debug)
                     variants = [nf_limpa, 'NF-' + nf_limpa, 'NF' + nf_limpa, 'NF ' + nf_limpa]
@@ -2535,6 +2561,9 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                         venda_match = vendas_validas[0]
                         cliente_nome = venda_match.cliente.nome_cliente
                         fat_venda = normalizar_empresa_faturadora(venda_match.empresa_faturadora)
+                        _ok_cnpj, _msg_cnpj_unica = cnpj_documento_compativel_com_venda(
+                            _cnpj_doc, venda_match,
+                        )
                         if _fat_doc and fat_venda != _fat_doc:
                             _bloqueio_faturadora = True
                             venda_match = None
@@ -2546,6 +2575,18 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                             )
                             _log_detalhado(f"⚠️ {mensagem_conflito}")
                             app.logger.warning("[vinculo-faturadora] %s", mensagem_conflito)
+                            resultado['mensagens'].append(f"⚠️ {mensagem_conflito}")
+                        elif not _ok_cnpj:
+                            _bloqueio_faturadora = True
+                            venda_match = None
+                            venda_id = None
+                            mensagem_conflito = (
+                                f"NF {nf_str} encontrada na venda {vendas_validas[0].id} "
+                                f"(Cliente: {cliente_nome}), mas {_msg_cnpj_unica} "
+                                f"Vínculo automático recusado."
+                            )
+                            _log_detalhado(f"⚠️ {mensagem_conflito}")
+                            app.logger.warning("[vinculo-cnpj] %s", mensagem_conflito)
                             resultado['mensagens'].append(f"⚠️ {mensagem_conflito}")
                         else:
                             venda_id = venda_match.id
@@ -2920,11 +2961,30 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                 )
                 _log_detalhado(f"[P2] {_msg_p2} (doc {doc_pendente.id})")
                 continue
+            vendas_validas_p2, _amb_cnpj_p2, _msg_cnpj_p2 = resolver_candidatas_por_cnpj_documento(
+                vendas_validas_p2, getattr(doc_pendente, 'cnpj', None),
+            )
+            if _msg_cnpj_p2 and not vendas_validas_p2:
+                app.logger.warning(
+                    "[vinculo-cnpj][P2] doc_id=%s: %s",
+                    doc_pendente.id, _msg_cnpj_p2,
+                )
+                _log_detalhado(f"[P2] {_msg_cnpj_p2} (doc {doc_pendente.id})")
+                continue
             vendas_validas_p2 = _deduplicar_vendas_por_pedido(vendas_validas_p2)
             if len(vendas_validas_p2) != 1:
                 continue  # Ambiguidade ou não encontrado → triagem manual
 
             venda_p2 = vendas_validas_p2[0]
+            _ok_cnpj_p2, _msg_ok_p2 = cnpj_documento_compativel_com_venda(
+                getattr(doc_pendente, 'cnpj', None), venda_p2,
+            )
+            if not _ok_cnpj_p2:
+                app.logger.warning(
+                    "[vinculo-cnpj][P2] doc_id=%s venda=%s: %s",
+                    doc_pendente.id, venda_p2.id, _msg_ok_p2,
+                )
+                continue
             try:
                 doc_pendente.venda_id = venda_p2.id
                 if not doc_pendente.empresa_id:
@@ -3171,6 +3231,16 @@ def _diagnosticar_vinculo_falhou(doc, vendas_com_nf_cache=None):
             'nf_tentada': nf_limpa,
             'nf_lida': doc_nf,
         }
+    vendas_validas, _amb_cnpj_diag, _msg_cnpj_diag = resolver_candidatas_por_cnpj_documento(
+        vendas_validas, getattr(doc, 'cnpj', None),
+    )
+    if _msg_cnpj_diag and not vendas_validas:
+        return {
+            'cenario': 'B',
+            'mensagem': _msg_cnpj_diag,
+            'nf_tentada': nf_limpa,
+            'nf_lida': doc_nf,
+        }
     vendas_validas = _deduplicar_vendas_por_pedido(vendas_validas)
 
     if len(vendas_validas) == 0:
@@ -3182,6 +3252,19 @@ def _diagnosticar_vinculo_falhou(doc, vendas_com_nf_cache=None):
         }
     elif len(vendas_validas) == 1:
         v = vendas_validas[0]
+        _ok_cnpj_diag, _msg_ok_diag = cnpj_documento_compativel_com_venda(
+            getattr(doc, 'cnpj', None), v,
+        )
+        if not _ok_cnpj_diag:
+            return {
+                'cenario': 'B',
+                'mensagem': (
+                    f"NF {doc_nf} encontrada na venda {v.id}, mas {_msg_ok_diag} "
+                    f"Selecione manualmente o pedido correto em Documentos Recém-Chegados."
+                ),
+                'nf_tentada': nf_limpa,
+                'nf_lida': doc_nf,
+            }
         # Não bloquear pela existência de NF/boletos na venda.
         # Regra: o bloqueio só deve ocorrer se ESTE documento já estiver vinculado (doc.venda_id != None),
         # o que já é tratado no início desta função.
@@ -3347,6 +3430,12 @@ def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id
             return fat_doc == fat_v
         return len(chaves) <= 1
 
+    def _aceita_cnpj(venda_cand):
+        ok_cnpj, _ = cnpj_documento_compativel_com_venda(
+            getattr(doc, 'cnpj', None), venda_cand,
+        )
+        return ok_cnpj
+
     chaves_nf = set()
     for v in candidatas:
         if _nf_match(nf_doc, _normalizar_nf(str(getattr(v, 'nf', None) or ''))):
@@ -3355,7 +3444,11 @@ def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id
         caminho_v = (getattr(v, campo, None) or '').strip()
         if not caminho_v:
             continue
-        if _nf_match(nf_doc, _normalizar_nf(str(v.nf or ''))) and _aceita_faturadora(v, chaves_nf):
+        if (
+            _nf_match(nf_doc, _normalizar_nf(str(v.nf or '')))
+            and _aceita_faturadora(v, chaves_nf)
+            and _aceita_cnpj(v)
+        ):
             return v
 
     # Fallback DB: cache pode não incluir a venda (limite 5000 / ordem indefinida)
@@ -3376,7 +3469,7 @@ def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id
             chaves_nf.add(normalizar_empresa_faturadora(getattr(v, 'empresa_faturadora', None)))
             encontradas.append(v)
     for v in encontradas:
-        if _aceita_faturadora(v, chaves_nf):
+        if _aceita_faturadora(v, chaves_nf) and _aceita_cnpj(v):
             return v
     return None
 
@@ -3406,8 +3499,9 @@ def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numer
     """Preenche ``Documento.venda_id`` em órfãos da mesma empresa/tipo/NF/path.
 
     O match por caminho é o arquivo em si. O match só por NF exige a mesma
-    empresa faturadora; se o emitente não foi identificado e a NF existe em
-    faturadoras diferentes, o órfão permanece na fila.
+    empresa faturadora e, quando o PDF tem CNPJ de destinatário/pagador, a
+    mesma raiz do CNPJ do cliente da venda. Sem emitente identificado e com
+    a NF em faturadoras diferentes, o órfão permanece na fila.
 
     Deve ser chamado sempre que ``venda.caminho_nf`` ou ``venda.caminho_boleto``
     for preenchido (vínculo manual, upload, clone, auto-link), **antes** do
@@ -3445,6 +3539,8 @@ def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numer
     for doc in q.all():
         match = False
         if path_set and _caminho_venda_casa_com_paths(path, _paths_do_documento(doc)):
+            # Mesmo arquivo já gravado na venda: reconcilia a FK sem revalidar
+            # CNPJ (o vínculo do path já foi decidido pelo fluxo que chamou).
             match = True
         elif nf_ref:
             nf_doc = _nf_do_documento(doc)
@@ -3466,6 +3562,15 @@ def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numer
                         "[vinculo-faturadora] Doc %s NF %s sem faturadora identificada e a nota "
                         "existe em mais de uma faturadora. Mantido na fila (venda %s).",
                         doc.id, nf_ref, venda.id,
+                    )
+                    continue
+                ok_cnpj_sync, msg_cnpj_sync = cnpj_documento_compativel_com_venda(
+                    getattr(doc, 'cnpj', None), venda,
+                )
+                if not ok_cnpj_sync:
+                    app.logger.warning(
+                        "[vinculo-cnpj] Doc %s (NF %s) não sincronizado com a venda %s: %s",
+                        doc.id, nf_ref, venda.id, msg_cnpj_sync,
                     )
                     continue
                 match = True
@@ -3695,12 +3800,30 @@ def _auto_vincular_documentos_pendentes_por_nf(user_id=None):
                     getattr(doc, 'id', '?'), msg_auto,
                 )
                 continue
+            vendas_candidatas, amb_cnpj_auto, msg_cnpj_auto = resolver_candidatas_por_cnpj_documento(
+                vendas_candidatas, getattr(doc, 'cnpj', None),
+            )
+            if msg_cnpj_auto and not vendas_candidatas:
+                app.logger.warning(
+                    "[vinculo-cnpj][auto] doc_id=%s: %s",
+                    getattr(doc, 'id', '?'), msg_cnpj_auto,
+                )
+                continue
             vendas_candidatas = _deduplicar_vendas_por_pedido(vendas_candidatas)
             if len(vendas_candidatas) != 1:
                 continue
             venda_match = vendas_candidatas[0]
+            ok_cnpj_auto, msg_ok_auto = cnpj_documento_compativel_com_venda(
+                getattr(doc, 'cnpj', None), venda_match,
+            )
+            if not ok_cnpj_auto:
+                app.logger.warning(
+                    "[vinculo-cnpj][auto] doc_id=%s venda=%s: %s",
+                    getattr(doc, 'id', '?'), venda_match.id, msg_ok_auto,
+                )
+                continue
 
-            # NF + faturadora já filtradas: vincula este documento à venda encontrada.
+            # NF + faturadora + raiz CNPJ já filtradas: vincula à venda encontrada.
             doc.venda_id = venda_match.id
             if not doc.empresa_id:
                 doc.empresa_id = venda_match.empresa_id

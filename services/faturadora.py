@@ -244,6 +244,131 @@ def obter_raiz_cnpj_cliente(venda) -> str:
     return _raiz_cnpj_cliente(cnpj, cliente_id=cliente_id, venda_id=venda_id)
 
 
+def raiz_cnpj_valida(cnpj) -> str:
+    """8 primeiros dígitos do CNPJ, ou ``''`` se ausente/inválido/zerado.
+
+    Diferente de ``_raiz_cnpj_cliente``: não inventa sentinela. Serve para
+    comparar o destinatário/pagador extraído do PDF com o cliente da venda
+    só quando ambos têm CNPJ real.
+    """
+    limpo = re.sub(r'\D', '', str(cnpj or ''))
+    if len(limpo) < 8:
+        return ''
+    raiz = limpo[:8]
+    if raiz == '00000000':
+        return ''
+    return raiz
+
+
+def raiz_cnpj_valida_da_venda(venda) -> str:
+    """Raiz real do CNPJ do cliente da venda, ou ``''`` se não houver."""
+    if venda is None:
+        return ''
+    cnpj = None
+    cliente = None
+    if isinstance(venda, dict):
+        cnpj = venda.get('cliente_cnpj', venda.get('cnpj'))
+        cliente = venda.get('cliente')
+    else:
+        cliente = getattr(venda, 'cliente', None)
+    if cliente is not None and not str(cnpj or '').strip():
+        cnpj = getattr(cliente, 'cnpj', None)
+    return raiz_cnpj_valida(cnpj)
+
+
+def cnpj_documento_compativel_com_venda(cnpj_doc, venda) -> tuple[bool, str]:
+    """True se o CNPJ do PDF pode ir para esta venda.
+
+    Só bloqueia quando os dois lados têm raiz válida e elas diferem.
+    Sem CNPJ no documento ou no cliente, não impede (não há sinal cruzado).
+    """
+    raiz_doc = raiz_cnpj_valida(cnpj_doc)
+    if not raiz_doc:
+        return True, ''
+    raiz_venda = raiz_cnpj_valida_da_venda(venda)
+    if not raiz_venda:
+        return True, ''
+    if raiz_doc == raiz_venda:
+        return True, ''
+    return False, (
+        f"CNPJ do destinatário/pagador (raiz {raiz_doc}) diverge da raiz "
+        f"do cliente da venda ({raiz_venda})."
+    )
+
+
+def resolver_candidatas_por_cnpj_documento(vendas, cnpj_doc):
+    """Filtra vendas pela raiz do CNPJ do destinatário/pagador do PDF.
+
+    Retorna ``(vendas, ambiguo, mensagem)``.
+
+    * Documento sem CNPJ utilizável: devolve a lista original.
+    * Com CNPJ: só vendas cuja raiz do cliente confere. Vendas sem CNPJ
+      cadastrado ficam de fora — o PDF trouxe sinal forte de outro
+      destinatário e o vínculo automático não pode chutar.
+    * Nenhuma confere: lista vazia (documento permanece na fila manual).
+    """
+    vendas = list(vendas or [])
+    raiz_doc = raiz_cnpj_valida(cnpj_doc)
+    if not raiz_doc:
+        return vendas, False, ''
+
+    filtradas = [
+        v for v in vendas
+        if raiz_cnpj_valida_da_venda(v) == raiz_doc
+    ]
+    if filtradas:
+        return filtradas, False, ''
+
+    raizes_vistas = sorted({
+        raiz_cnpj_valida_da_venda(v) or 'SEM_CNPJ'
+        for v in vendas
+    })
+    return [], False, (
+        f"Documento com CNPJ de destinatário/pagador (raiz {raiz_doc}) não "
+        f"corresponde ao cliente de nenhuma venda candidata com a mesma NF "
+        f"(raízes das candidatas: {', '.join(raizes_vistas) or 'nenhuma'}). "
+        f"Vínculo automático não realizado; o documento permanece em "
+        f"Documentos Recém-Chegados para vínculo manual."
+    )
+
+
+def nf_normalizada(nf_val) -> str:
+    """NF só dígitos sem zeros à esquerda — ``0007`` e ``7`` são a mesma nota."""
+    digs = re.sub(r'\D', '', str(nf_val or '').strip())
+    if not digs:
+        return ''
+    return digs.lstrip('0') or '0'
+
+
+def mesma_chave_composta_venda(origem, destino, nf_origem=None, nf_destino=None) -> bool:
+    """True se origem e destino compartilham NF + faturadora + raiz de CNPJ.
+
+    Usado em cascata, sincronização e clonagem entre vendas já existentes.
+    A NF é normalizada (só dígitos, sem zeros à esquerda) para ``0007`` e
+    ``7`` casarem — a proteção contra cruzamento vem da faturadora + raiz
+    do CNPJ, não de formatos diferentes do número.
+    """
+    if origem is None or destino is None:
+        return False
+    if nf_origem is None:
+        if isinstance(origem, dict):
+            nf_origem = origem.get('nf')
+        else:
+            nf_origem = getattr(origem, 'nf', None)
+    if nf_destino is None:
+        if isinstance(destino, dict):
+            nf_destino = destino.get('nf')
+        else:
+            nf_destino = getattr(destino, 'nf', None)
+    nk_o = nf_normalizada(nf_origem)
+    nk_d = nf_normalizada(nf_destino)
+    if not nk_o or nk_o != nk_d:
+        return False
+    if not mesma_faturadora(origem, destino):
+        return False
+    return obter_raiz_cnpj_cliente(origem) == obter_raiz_cnpj_cliente(destino)
+
+
 def chave_pedido_transferencia(venda):
     """Pedido lógico para transferência: cliente + data (não cada item)."""
     if isinstance(venda, dict):
