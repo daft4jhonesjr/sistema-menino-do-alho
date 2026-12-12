@@ -171,6 +171,10 @@
                o sticky da barra verde solta depois de uma tela de rolagem. */
             height: auto;
             min-height: 100%;
+            /* Sem navegação horizontal por gesto (voltar/avançar no Safari/iOS).
+               pan-y vale para o documento; .overflow-x-auto segue com pan-x pan-y. */
+            overscroll-behavior-x: none;
+            touch-action: pan-y;
         }
         /* Shell da app: logo no fluxo do documento; barra verde sticky; scroll na página.
            html/body ficam com overflow visível: overflow-hidden no pai anula position:sticky. */
@@ -433,14 +437,23 @@
     </style>
     <style>
         /* --- OTIMIZAÇÕES DE PERFORMANCE IOS (IPHONE/IPAD) --- */
-        /* 1. Remove o delay de 300ms do toque e remove o flash cinza ao clicar */
+        /* 1. Remove o flash cinza ao clicar.
+           touch-action fica em pan-y no html/body (acima): manipulation
+           inclui pan-x e devolve o gesto nativo de voltar página. */
         html {
-            touch-action: manipulation;
             -webkit-tap-highlight-color: transparent;
         }
         /* 2. Rolagem com Inércia (Efeito Manteiga) para todas as áreas de scroll */
         .overflow-auto, .overflow-y-auto, .overflow-x-auto, table {
             -webkit-overflow-scrolling: touch;
+        }
+        /* Tabelas e faixas com rolagem horizontal legítima.
+           O pan é resolvido até o scroll container, então pan-x aqui
+           não é anulado pelo pan-y de html/body. */
+        .overflow-x-auto,
+        .overflow-x-scroll {
+            touch-action: pan-x pan-y;
+            overscroll-behavior-x: contain;
         }
         /* 3. Renderização de Fontes mais nítida */
         body {

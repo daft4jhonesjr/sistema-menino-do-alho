@@ -154,7 +154,10 @@
         return false;
       };
 
-    /** @type {null | { mode: 'open'|'close', startX: number, startY: number, startTime: number, drawerWidth: number, locked: boolean }} */
+    var NATIVE_BACK_EDGE_PX = 35;
+    var NATIVE_BACK_DRAG_PX = 8;
+
+    /** @type {null | { mode: 'open'|'close', startX: number, startY: number, startTime: number, drawerWidth: number, locked: boolean, blockNativeBack: boolean }} */
     var gesture = null;
 
     function transformClosed(width) {
@@ -178,6 +181,13 @@
       if (!target || !target.closest) return false;
       return !!target.closest(
         'input, textarea, select, button, [contenteditable="true"], label[for]'
+      );
+    }
+
+    function toqueEmControle(target) {
+      if (!target || !target.closest) return false;
+      return !!target.closest(
+        'button, a, input, textarea, select, label, [role="button"], [contenteditable="true"]'
       );
     }
 
@@ -244,6 +254,15 @@
       var touch = e.touches[0];
       var deltaX = touch.clientX - gesture.startX;
       var deltaY = touch.clientY - gesture.startY;
+
+      if (
+        gesture.blockNativeBack &&
+        deltaX > NATIVE_BACK_DRAG_PX &&
+        Math.abs(deltaX) > Math.abs(deltaY) &&
+        e.cancelable
+      ) {
+        e.preventDefault();
+      }
 
       if (!gesture.locked) {
         if (Math.abs(deltaX) < 6 && Math.abs(deltaY) < 6) return;
@@ -413,7 +432,8 @@
         startY: touch.clientY,
         startTime: Date.now(),
         drawerWidth: largura,
-        locked: false
+        locked: false,
+        blockNativeBack: !isRightDrawer && touch.clientX <= NATIVE_BACK_EDGE_PX
       };
       panel.classList.remove('hidden');
       panel.style.transform = transformClosed(largura);
@@ -428,7 +448,8 @@
         startY: touch.clientY,
         startTime: Date.now(),
         drawerWidth: getDrawerWidth(),
-        locked: false
+        locked: false,
+        blockNativeBack: false
       };
       attachDocumentTouch();
     }
@@ -464,16 +485,19 @@
         ) {
           return;
         }
-        if (!e.touches || !e.touches.length) return;
+        if (!e.touches || e.touches.length !== 1) return;
         var touch = e.touches[0];
         if (isRightDrawer) {
           if (touch.clientX < global.innerWidth - edgeWidth) return;
         } else if (touch.clientX > edgeWidth) {
           return;
         }
+        // Toque em botão/link na borda (☰ Menu) não pode virar arrasto:
+        // preventDefault aqui cancelaria o click. O clique simples segue.
+        if (!isRightDrawer && toqueEmControle(e.target)) return;
         beginOpenGesture(touch);
       },
-      { passive: true }
+      { passive: false }
     );
 
     function onCloseTouchStart(e) {
