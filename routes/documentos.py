@@ -1116,12 +1116,13 @@ def api_bot_upload():
 
     Autenticação via header X-API-KEY validado contra a variável de ambiente
     API_BOT_TOKEN. Aceita campos: file/arquivo/documento (arquivo),
-    tipo (boleto|nfe), numero_nf, razao_social, valor e empresa_id (opcional;
+    tipo (boleto|nfe), numero_nf/nf, razao_social/emitente/beneficiario,
+    valor/valor_total, data_vencimento/vencimento e empresa_id (opcional;
     padrão ``API_BOT_EMPRESA_ID``).
 
-    O ``Documento`` é gravado no banco ANTES da resposta 200; a resposta traz
-    ``documento_id``/``empresa_id`` para o bot registrar no próprio log. O OCR
-    e o vínculo automático por NF rodam depois, em background.
+    O ``Documento`` é gravado no banco ANTES da resposta 200 com os metadados
+    do bot; a resposta traz ``documento_id``/``empresa_id``. O OCR em background
+    NÃO sobrescreve NF/valor/vencimento válidos quando o PDF é rasterizado.
     """
     @limiter.limit("10 per minute")
     def _impl():
@@ -1240,19 +1241,55 @@ def api_bot_upload():
             }), 503
 
         numero_nf = (request.form.get('numero_nf') or request.form.get('nf') or '').strip() or None
+        # Nunca aceitar ano 202x (prefixo de vencimento no nome) como NF do bot
+        from app import _nf_parece_ano_calendario, _parse_data_flex
+        if numero_nf and _nf_parece_ano_calendario(numero_nf):
+            current_app.logger.warning(
+                "[api_bot_upload] numero_nf='%s' parece ano — ignorando (usar NF do nome/OCR).",
+                numero_nf,
+            )
+            numero_nf = None
         razao_social = (
-            request.form.get('razao_social') or request.form.get('emitente') or ''
+            request.form.get('razao_social')
+            or request.form.get('emitente')
+            or request.form.get('beneficiario')
+            or ''
         ).strip() or None
-        valor_raw = (request.form.get('valor') or request.form.get('valor_total') or '').strip()
+        valor_raw = (
+            request.form.get('valor')
+            or request.form.get('valor_total')
+            or request.form.get('valor_boleto')
+            or ''
+        ).strip()
         valor_doc = None
         if valor_raw:
             try:
                 from routes.caixa import _limpar_valor_moeda
-                valor_doc = _limpar_valor_moeda(valor_raw) or None
+                from decimal import Decimal
+                parsed = _limpar_valor_moeda(valor_raw)
+                # 0.00 após parse de string não-vazia costuma ser falha; ainda assim
+                # valores reais zero são raros em boleto — só aceita > 0 aqui.
+                if isinstance(parsed, Decimal) and parsed > 0:
+                    valor_doc = parsed
+                elif parsed and float(parsed) > 0:
+                    valor_doc = parsed
             except Exception:
                 valor_doc = None
             if valor_doc is None:
                 current_app.logger.warning("[api_bot_upload] Valor ignorado (formato inválido): '%s'", valor_raw)
+
+        venc_raw = (
+            request.form.get('data_vencimento')
+            or request.form.get('vencimento')
+            or ''
+        ).strip()
+        data_vencimento_doc = None
+        if venc_raw:
+            data_vencimento_doc, _ = _parse_data_flex(venc_raw)
+            if data_vencimento_doc is None:
+                current_app.logger.warning(
+                    "[api_bot_upload] Vencimento ignorado (formato inválido): '%s'", venc_raw,
+                )
 
         base_dir = os.path.join(current_app.root_path, 'documentos_entrada')
         caminho_final = os.path.join(base_dir, subpasta)
@@ -1264,14 +1301,18 @@ def api_bot_upload():
                 "[api_bot_upload] Nome '%s' já usado por outro documento — salvando como '%s'.",
                 nome_original, nome_arquivo,
             )
+        # Se o bot não mandou NF, tenta pelo nome padronizado (..._NF28416.pdf)
+        if not numero_nf:
+            from app import _extrair_nf_do_nome_arquivo
+            numero_nf = _extrair_nf_do_nome_arquivo(nome_arquivo)
         caminho_completo = os.path.join(caminho_final, nome_arquivo)
         caminho_rel = f'documentos_entrada/{subpasta}/{nome_arquivo}'
 
         current_app.logger.info(
             "[api_bot_upload] Processando: arquivo='%s' | subpasta='%s' | empresa_id=%s (origem=%s) "
-            "| user_id=%s | numero_nf=%s | razao_social=%s | valor=%s",
+            "| user_id=%s | numero_nf=%s | razao_social=%s | valor=%s | vencimento=%s",
             nome_arquivo, subpasta, empresa_id, origem_tenant, user_id,
-            numero_nf, razao_social, valor_doc,
+            numero_nf, razao_social, valor_doc, data_vencimento_doc,
         )
 
         # ── 1. Salva arquivo e grava o Documento ANTES de responder ──────
@@ -1310,6 +1351,7 @@ def api_bot_upload():
                 nf_extraida=numero_nf,
                 razao_social=razao_social,
                 valor=valor_doc,
+                data_vencimento=data_vencimento_doc,
                 usuario_id=user_id,
                 empresa_id=empresa_id,
                 venda_id=None,

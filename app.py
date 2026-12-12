@@ -358,12 +358,19 @@ CNPJ_DESTAK = '30.820.528/0001-78'
 CNPJ_EMISSOR_SERVICO = '14.187.040/0001-07'  # CNPJ de serviço/emissor comum
 CNPJ_COMERCIAL_MF = '26.132.106/0001-32'
 RAZAO_COMERCIAL_MF = 'COMERCIAL MF CONDIMENTOS E EMBALAGENS LTDA'
+CNPJ_ARMAZEM_LACERDA = '10.018.117/0001-56'
+CNPJ_ARMAZEM_LACERDA_DIGITS = '10018117000156'
+RAZAO_ARMAZEM_LACERDA = 'ARMAZEM LACERDA LTDA'
+# OCR/Bradesco às vezes grava com zero à esquerda (010.018.117/0001-56).
+CNPJ_ARMAZEM_LACERDA_OCR = '010.018.117/0001-56'
 CNPJS_EMISSORES = frozenset({
     CNPJ_PATY,
     CNPJ_DESTAK,
     CNPJ_EMISSOR_SERVICO,
     '14.187.040/0001-07',  # Formato alternativo
     CNPJ_COMERCIAL_MF,
+    CNPJ_ARMAZEM_LACERDA,
+    CNPJ_ARMAZEM_LACERDA_OCR,
 })
 
 
@@ -843,54 +850,101 @@ def _extrair_nf_boleto(texto):
     return _nf_boleto_valida(_extrair_numero_nf(texto))
 
 
+_RE_PREFIXO_DATA_ARQUIVO = re.compile(r'^\d{4}-\d{2}-\d{2}[_\-]')
+_RE_NF_EXPLICITA_NO_NOME = re.compile(r'NF[\s_\-]*0*(\d+)', re.IGNORECASE)
+
+
+def _nf_parece_ano_calendario(nf):
+    """True se o candidato a NF é só um ano 2020–2029 (ex.: prefixo ``2027-01-07_``)."""
+    s = str(nf or '').strip()
+    return bool(re.fullmatch(r'202\d', s))
+
+
+def _nome_arquivo_sem_prefixo_data(nome_arquivo):
+    """Remove ``YYYY-MM-DD_`` / ``YYYY-MM-DD-`` do início do basename."""
+    nome = os.path.basename(str(nome_arquivo or ''))
+    return _RE_PREFIXO_DATA_ARQUIVO.sub('', nome, count=1)
+
+
 def _extrair_nf_do_nome_arquivo(nome_arquivo):
     """Extrai número da NF diretamente do nome do arquivo.
-    Procura sequências de 4-6 dígitos após termos como 'CB', 'BONIF', 'NF' ou após hífens.
-    Exemplos: 'NF - CB - 12244...' → '12244', 'NF-BONIF-12345...' → '12345'
-    
-    Args:
-        nome_arquivo: Nome do arquivo (ex: 'NF - CB - 12244 - CLIENTE.pdf')
-    
-    Returns:
-        String com o número da NF encontrado ou None
+
+    Prioriza o prefixo explícito ``NF`` (ex.: ``..._NF28416.pdf`` → ``28416``).
+    Ignora prefixo de vencimento ``YYYY-MM-DD_`` para não capturar o ano
+    (``2027``) como se fosse a NF.
+    Também cobre padrões legados: CB/BONIF e sequências entre hífens.
     """
     if not nome_arquivo:
         return None
-    
-    # Padrões para extrair NF do nome do arquivo
-    # Procura por: NF - CB - 12244, NF-BONIF-12345, NF - 12244, etc.
+
+    nome = _nome_arquivo_sem_prefixo_data(nome_arquivo)
+
+    # 1) Prefixo explícito NF / NF_ / NF- (bot-boletos padroniza assim)
+    m_nf = _RE_NF_EXPLICITA_NO_NOME.search(nome)
+    if m_nf:
+        nf = _limpar_digitos_nf(m_nf.group(1))
+        if (
+            nf
+            and nf not in BLACKLIST_NF
+            and not _nf_parece_ano_calendario(nf)
+            and 3 <= len(nf) <= 12
+        ):
+            return nf
+
+    # 2) Padrões legados: NF - CB - 12244, NF-BONIF-12345, NF - 12244, etc.
     padroes = [
-        r'(?:NF\s*[-–—]?\s*)?(?:CB|BONIF)\s*[-–—]\s*(\d{4,6})',  # NF - CB - 12244 ou CB - 12244
-        r'NF\s*[-–—]\s*(\d{4,6})',  # NF - 12244
-        r'NF\s*[-–—]\s*\d+\s*[-–—]\s*(\d{4,6})',  # NF - 01 - 12244
-        r'[-–—]\s*(\d{4,6})\s*[-–—]',  # - 12244 - (entre hífens)
+        r'(?:NF\s*[-–—]?\s*)?(?:CB|BONIF)\s*[-–—]\s*(\d{4,6})',
+        r'NF\s*[-–—]\s*(\d{4,6})',
+        r'NF\s*[-–—]\s*\d+\s*[-–—]\s*(\d{4,6})',
+        r'[-–—]\s*(\d{4,6})\s*[-–—]',
     ]
-    
+
     for padrao in padroes:
-        m = re.search(padrao, nome_arquivo, re.IGNORECASE)
+        m = re.search(padrao, nome, re.IGNORECASE)
         if m:
             nf = m.group(1)
-            # Validar que não está na blacklist e tem tamanho adequado
-            if nf not in BLACKLIST_NF and 4 <= len(nf) <= 6:
+            if (
+                nf not in BLACKLIST_NF
+                and not _nf_parece_ano_calendario(nf)
+                and 4 <= len(nf) <= 6
+            ):
                 return nf
-    
-    # Fallback: primeira sequência numérica no nome (ex: NF3439.pdf -> 3439)
-    nf_fallback = _extrair_numero_da_nf(nome_arquivo)
-    if nf_fallback and nf_fallback not in BLACKLIST_NF and 4 <= len(nf_fallback) <= 6:
+
+    # 3) Fallback: primeira sequência numérica (já sem prefixo de data)
+    nf_fallback = _extrair_numero_da_nf(nome)
+    if (
+        nf_fallback
+        and nf_fallback not in BLACKLIST_NF
+        and not _nf_parece_ano_calendario(nf_fallback)
+        and 4 <= len(nf_fallback) <= 6
+    ):
         return nf_fallback
     return None
 
 
 def _extrair_numero_da_nf(nome_arquivo):
-    """Extrai apenas a primeira sequência de dígitos do nome do arquivo.
-    Ex: 'NF3439.pdf' -> '3439', 'NF - 12244 - CLIENTE.pdf' -> '12244' (se outros padrões falharem).
+    """Extrai sequência de dígitos do nome do arquivo (sem prefixo de data).
+
+    Prefere dígitos após ``NF``. Nunca devolve um ano ``202x`` solto.
+    Ex: ``NF3439.pdf`` → ``3439``; ``2027-01-07_..._NF28416.pdf`` → ``28416``.
     """
     if not nome_arquivo:
         return None
     try:
-        nome_limpo = str(nome_arquivo).lower().replace('.pdf', '')
+        nome_limpo = _nome_arquivo_sem_prefixo_data(nome_arquivo).lower()
+        if nome_limpo.endswith('.pdf'):
+            nome_limpo = nome_limpo[:-4]
+        m = re.search(r'nf[\s_\-]*0*(\d+)', nome_limpo)
+        if m:
+            digs = (m.group(1) or '').lstrip('0')
+            return digs or None
         m = re.search(r'(\d+)', nome_limpo)
-        return m.group(1) if m else None
+        if not m:
+            return None
+        digs = m.group(1)
+        if _nf_parece_ano_calendario(digs):
+            return None
+        return digs
     except Exception:
         return None
 
@@ -954,6 +1008,109 @@ def _eh_nome_emitente_comercial_mf(nome):
     if 'COMERCIAL MF' in u:
         return True
     return _normalizar_cnpj(CNPJ_COMERCIAL_MF) in _normalizar_cnpj(nome)
+
+
+def _cnpj_eh_armazem_lacerda(cnpj):
+    """True para ``10.018.117/0001-56`` e variante OCR ``010.018.117/0001-56``."""
+    digs = _normalizar_cnpj(cnpj)
+    if not digs:
+        return False
+    if digs == CNPJ_ARMAZEM_LACERDA_DIGITS:
+        return True
+    # Zero à esquerda ou dígitos extras grudados no OCR
+    if digs.lstrip('0') == CNPJ_ARMAZEM_LACERDA_DIGITS.lstrip('0'):
+        return True
+    return digs.endswith(CNPJ_ARMAZEM_LACERDA_DIGITS)
+
+
+def _detectar_armazem_lacerda(texto=None, nome_arquivo=None, razao=None, cnpj=None):
+    """Beneficiário/emitente Armazém Lacerda (ou COREL COM REPRESENTACOES).
+
+    Não conflita com PATY/DESTAK: só identifica este fornecedor; não vira
+    faturadora automática no vínculo cruzado.
+    """
+    if _cnpj_eh_armazem_lacerda(cnpj):
+        return True
+    partes = [p for p in (texto, nome_arquivo, razao) if p]
+    blob = ' '.join(str(p) for p in partes).upper()
+    if not blob:
+        return False
+    if 'ARMAZEM' in blob and 'LACERDA' in blob:
+        return True
+    if 'COREL' in blob and 'REPRESENTACOES' in blob:
+        return True
+    if CNPJ_ARMAZEM_LACERDA_DIGITS in _normalizar_cnpj(blob):
+        return True
+    return False
+
+
+def _aplicar_perfil_armazem_lacerda(texto, cnpj, razao, nome_arquivo=None):
+    """Preserva emitente Armazém Lacerda quando o PDF é rasterizado / sem texto.
+
+    ``documentos.cnpj`` continua sendo o pagador (não o beneficiário). Se o
+    OCR grudar o CNPJ do emitente, zera para não confundir com o cliente.
+    A razão social vazia recebe ``ARMAZEM LACERDA LTDA`` a partir do nome do
+    arquivo/bot, sem mapear para PATY ou DESTAK.
+    """
+    if not _detectar_armazem_lacerda(texto, nome_arquivo, razao, cnpj):
+        return cnpj, razao
+    if _cnpj_eh_armazem_lacerda(cnpj):
+        cnpj = None
+    razao_atual = (razao or '').strip()
+    if not razao_atual:
+        razao = RAZAO_ARMAZEM_LACERDA
+    elif 'COREL' in razao_atual.upper() and 'REPRESENTACOES' in razao_atual.upper():
+        razao = RAZAO_ARMAZEM_LACERDA
+    return cnpj, razao
+
+
+def _nf_bot_utilizavel(nf):
+    """NF enviada pelo bot/cache que pode ser mantida (não vazia, não ano 202x)."""
+    s = str(nf or '').strip()
+    if not s or _nf_parece_ano_calendario(s):
+        return None
+    return s
+
+
+def _preservar_metadados_documento_existente(documento, dados_extraidos):
+    """Mantém NF/valor/vencimento/razão válidos já gravados quando o OCR local falha.
+
+    PDFs rasterizados (ex.: boleto Bradesco Armazém Lacerda) fazem o
+    pdfplumber retornar vazio; o fallback pelo nome do arquivo não pode
+    apagar ``28416``/``65850.00`` enviados pelo bot nem substituir a NF por
+    um ano ``2027``.
+    """
+    if documento is None:
+        return dados_extraidos or {}
+    out = dict(dados_extraidos or {})
+
+    nf_existente = _nf_bot_utilizavel(
+        getattr(documento, 'numero_nf', None) or getattr(documento, 'nf_extraida', None)
+    )
+    nf_nova_raw = (out.get('numero_nf') or '').strip() or None
+    if nf_existente:
+        if not nf_nova_raw or _nf_parece_ano_calendario(nf_nova_raw):
+            out['numero_nf'] = nf_existente
+    elif nf_nova_raw and _nf_parece_ano_calendario(nf_nova_raw):
+        out['numero_nf'] = None
+
+    valor_existente = getattr(documento, 'valor', None)
+    if out.get('valor_boleto') is None and valor_existente is not None:
+        out['valor_boleto'] = valor_existente
+
+    venc_existente = getattr(documento, 'data_vencimento', None)
+    if not out.get('data_vencimento') and venc_existente is not None:
+        out['data_vencimento'] = venc_existente
+
+    razao_existente = (getattr(documento, 'razao_social', None) or '').strip() or None
+    if not (out.get('razao_social') or '').strip() and razao_existente:
+        out['razao_social'] = razao_existente
+
+    cnpj_existente = (getattr(documento, 'cnpj', None) or '').strip() or None
+    if not (out.get('cnpj') or '').strip() and cnpj_existente:
+        out['cnpj'] = cnpj_existente
+
+    return out
 
 
 def _extrair_destinatario_danfe(texto):
@@ -2005,6 +2162,14 @@ def _processar_pdf(caminho_arquivo, tipo_documento):
         cnpj = _extrair_cnpj(texto_completo, nome_arquivo=nome_arquivo)
         razao = _extrair_razao_social(texto_completo)
         cnpj, razao = _aplicar_perfil_comercial_mf(texto_completo, cnpj, razao)
+        cnpj, razao = _aplicar_perfil_armazem_lacerda(
+            texto_completo, cnpj, razao, nome_arquivo=nome_arquivo,
+        )
+        # PDF sem camada de texto: se a NF ainda parece ano, tenta de novo o nome
+        if (not numero_nf or _nf_parece_ano_calendario(numero_nf)) and nome_arquivo:
+            nf_nome = _extrair_nf_do_nome_arquivo(nome_arquivo)
+            if nf_nome and not _nf_parece_ano_calendario(nf_nome):
+                numero_nf = nf_nome
         itens = _extrair_itens_danfe(texto_completo) if eh_nota else []
         valor = _extrair_valor_boleto(texto_boleto if eh_boleto else texto_completo)
         if valor is None and itens:
@@ -2123,11 +2288,15 @@ def _documento_precisa_reextrair(doc, tipo):
     Cobre o documento 1179 e reenvios do modelo Comercial MF: `000.000.244`
     ou `000000244` voltam a ser lidos como 244, e valor/CNPJ/razão vazios
     (ou CNPJ do emitente) não ficam presos no cache do OCR.
+    Também força releitura quando a NF gravada é só um ano ``202x`` (bug do
+    fallback que lia o prefixo de vencimento no nome do arquivo).
     """
     if doc is None:
         return True
     nf = (doc.numero_nf or getattr(doc, 'nf_extraida', None) or '').strip()
     if not nf or re.search(r'\D', nf) or nf != (nf.lstrip('0') or '0'):
+        return True
+    if _nf_parece_ano_calendario(nf):
         return True
     if getattr(doc, 'valor', None) is None:
         return True
@@ -2356,14 +2525,26 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                         resultado['erros'] += 1
                         resultado['mensagens'].append(f"Erro ao re-processar {arquivo}")
                         continue
-                    documento.cnpj = dados_extraidos.get('cnpj')
-                    documento.numero_nf = dados_extraidos.get('numero_nf')
-                    documento.razao_social = dados_extraidos.get('razao_social')
-                    documento.data_vencimento = dados_extraidos.get('data_vencimento')
+                    # OCR vazio / rasterizado: não apagar NF/valor/vencimento do bot
+                    dados_extraidos = _preservar_metadados_documento_existente(
+                        documento, dados_extraidos,
+                    )
+                    if dados_extraidos.get('cnpj'):
+                        documento.cnpj = dados_extraidos.get('cnpj')
+                    nf_val = dados_extraidos.get('numero_nf')
+                    if nf_val and not _nf_parece_ano_calendario(nf_val):
+                        documento.numero_nf = nf_val
+                        documento.nf_extraida = nf_val
+                    elif not _nf_bot_utilizavel(documento.numero_nf or documento.nf_extraida):
+                        # Sem NF boa no banco nem no OCR — grava None (não o ano)
+                        documento.numero_nf = None if not nf_val or _nf_parece_ano_calendario(nf_val) else nf_val
+                        documento.nf_extraida = documento.numero_nf
+                    if dados_extraidos.get('razao_social'):
+                        documento.razao_social = dados_extraidos.get('razao_social')
+                    if dados_extraidos.get('data_vencimento'):
+                        documento.data_vencimento = dados_extraidos.get('data_vencimento')
                     if dados_extraidos.get('valor_boleto') is not None:
                         documento.valor = dados_extraidos.get('valor_boleto')
-                    nf_val = dados_extraidos.get('numero_nf')
-                    documento.nf_extraida = nf_val
                     documento.data_processamento = date.today()
                     db.session.flush()
                 # dados_extraidos pronto; continuar com a lógica de vínculo abaixo
@@ -3071,10 +3252,18 @@ def _reprocessar_boletos_atualizar_extracao():
             erros += 1
             continue
         try:
-            doc.numero_nf = dados.get('numero_nf')
-            doc.cnpj = dados.get('cnpj')
-            doc.razao_social = dados.get('razao_social')
-            doc.data_vencimento = dados.get('data_vencimento')
+            # PDF rasterizado: não apagar NF/valor/vencimento já gravados (bot).
+            dados = _preservar_metadados_documento_existente(doc, dados)
+            nf_val = dados.get('numero_nf')
+            if nf_val and not _nf_parece_ano_calendario(nf_val):
+                doc.numero_nf = nf_val
+                doc.nf_extraida = nf_val
+            if dados.get('cnpj'):
+                doc.cnpj = dados.get('cnpj')
+            if dados.get('razao_social'):
+                doc.razao_social = dados.get('razao_social')
+            if dados.get('data_vencimento'):
+                doc.data_vencimento = dados.get('data_vencimento')
             if dados.get('valor_boleto') is not None:
                 doc.valor = dados.get('valor_boleto')
             db.session.commit()
@@ -5731,10 +5920,74 @@ def popular_fornecedores_iniciais():
         if not nome_norm:
             continue
         if not Fornecedor.query.filter(func.upper(Fornecedor.nome) == nome_norm).first():
-            db.session.add(Fornecedor(nome=nome_norm))
+            kwargs = {'nome': nome_norm}
+            if nome_norm == 'ARMAZEM LACERDA':
+                kwargs['razao_social'] = RAZAO_ARMAZEM_LACERDA
+                kwargs['cnpj'] = CNPJ_ARMAZEM_LACERDA
+            db.session.add(Fornecedor(**kwargs))
             houve_insercao = True
+    # Garante CNPJ/razão da Armazém Lacerda em cadastros já existentes
+    try:
+        for f in Fornecedor.query.filter(
+            func.upper(Fornecedor.nome).like('%ARMAZEM%LACERDA%')
+        ).all():
+            mudou = False
+            if not (f.cnpj or '').strip():
+                f.cnpj = CNPJ_ARMAZEM_LACERDA
+                mudou = True
+            if not (f.razao_social or '').strip():
+                f.razao_social = RAZAO_ARMAZEM_LACERDA
+                mudou = True
+            if mudou:
+                houve_insercao = True
+    except Exception:
+        pass
     if houve_insercao:
         db.session.commit()
+
+
+def _corrigir_boleto_armazem_lacerda_nf28416():
+    """Idempotente: corrige fila com NF='2027' do boleto Armazém Lacerda NF28416.
+
+    O fallback antigo lia o ano do prefixo ``2027-01-07_`` no nome do arquivo
+    e o OCR do PDF rasterizado não preenchia valor/vencimento. Dados reais
+    enviados pelo bot: NF 28416 | R$ 65.850,00 | vencimento 2027-01-07.
+    """
+    marcador = 'ARMAZEM_LACERDA_LTDA_NF28416'
+    docs = Documento.query.filter(
+        db.or_(
+            Documento.caminho_arquivo.ilike(f'%{marcador}%'),
+            Documento.url_arquivo.ilike(f'%{marcador}%'),
+        )
+    ).all()
+    if not docs:
+        return 0
+    corrigidos = 0
+    for doc in docs:
+        nf_atual = (doc.numero_nf or doc.nf_extraida or '').strip()
+        precisa_nf = (not nf_atual) or nf_atual == '2027' or _nf_parece_ano_calendario(nf_atual)
+        precisa_valor = doc.valor is None
+        precisa_venc = doc.data_vencimento is None
+        if not (precisa_nf or precisa_valor or precisa_venc):
+            continue
+        if precisa_nf:
+            doc.numero_nf = '28416'
+            doc.nf_extraida = '28416'
+        if precisa_valor:
+            doc.valor = 65850.00
+        if precisa_venc:
+            doc.data_vencimento = date(2027, 1, 7)
+        if not (doc.razao_social or '').strip():
+            doc.razao_social = RAZAO_ARMAZEM_LACERDA
+        corrigidos += 1
+    if corrigidos:
+        db.session.commit()
+        app.logger.info(
+            '[bootstrap] Corrigidos %s documento(s) Armazém Lacerda NF28416 '
+            '(numero_nf=28416, valor=65850.00, venc=2027-01-07).',
+            corrigidos,
+        )
+    return corrigidos
 
 
 # Bootstrap do banco: NÃO executa na importação se SKIP_DB_BOOTSTRAP=1
@@ -6577,6 +6830,15 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
             db.session.commit()
         except (OperationalError, Exception):
             db.session.rollback()
+        # Reparo idempotente: boleto Armazém Lacerda com NF=ano do vencimento
+        try:
+            _corrigir_boleto_armazem_lacerda_nf28416()
+        except (OperationalError, Exception):
+            db.session.rollback()
+            app.logger.warning(
+                '[bootstrap] Falha ao corrigir boleto Armazém Lacerda NF28416',
+                exc_info=True,
+            )
         # Jhones sempre admin; criar se não existir.
         # IMPORTANTE: NUNCA logar a senha gerada — em produção o log da Render
         # fica acessível via painel e isso é um vazamento. Exigimos que o

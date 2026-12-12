@@ -7,11 +7,16 @@ import unittest
 os.environ.setdefault('SKIP_DB_BOOTSTRAP', '1')
 
 from app import (  # noqa: E402
+    _detectar_armazem_lacerda,
     _extrair_nf_boleto,
+    _extrair_nf_do_nome_arquivo,
     _extrair_valor_boleto,
+    _nf_parece_ano_calendario,
     _parse_valor_boleto_seguro,
+    _preservar_metadados_documento_existente,
     _valor_da_linha_digitavel,
 )
+from types import SimpleNamespace  # noqa: E402
 
 LINHA_DIGITAVEL = '23790.12345 67890.123456 78901.234567 8 16490000190000'
 
@@ -86,6 +91,87 @@ class TestValorBoleto(unittest.TestCase):
         self.assertEqual(_parse_valor_boleto_seguro('1.900'), 1900.0)
         self.assertEqual(_parse_valor_boleto_seguro('0,63'), 0.63)
         self.assertIsNone(_parse_valor_boleto_seguro('abc'))
+
+
+class TestNfDoNomeArquivo(unittest.TestCase):
+    def test_armazem_lacerda_nao_captura_ano(self):
+        nome = '2027-01-07_ARMAZEM_LACERDA_LTDA_NF28416.pdf'
+        self.assertEqual(_extrair_nf_do_nome_arquivo(nome), '28416')
+
+    def test_nf_com_underscore(self):
+        self.assertEqual(
+            _extrair_nf_do_nome_arquivo('boleto_NF_13084_paty.pdf'),
+            '13084',
+        )
+
+    def test_nf_colada(self):
+        self.assertEqual(_extrair_nf_do_nome_arquivo('NF3439.pdf'), '3439')
+
+    def test_ano_solto_rejeitado(self):
+        self.assertTrue(_nf_parece_ano_calendario('2027'))
+        self.assertFalse(_nf_parece_ano_calendario('28416'))
+        self.assertFalse(_nf_parece_ano_calendario('202'))
+
+
+class TestPreservarMetadadosBot(unittest.TestCase):
+    def test_ocr_vazio_mantem_nf_e_valor_do_bot(self):
+        doc = SimpleNamespace(
+            numero_nf='28416',
+            nf_extraida='28416',
+            valor=65850.00,
+            data_vencimento=None,
+            razao_social='ARMAZEM LACERDA LTDA',
+            cnpj=None,
+        )
+        out = _preservar_metadados_documento_existente(
+            doc,
+            {'numero_nf': '2027', 'valor_boleto': None, 'razao_social': None},
+        )
+        self.assertEqual(out['numero_nf'], '28416')
+        self.assertEqual(out['valor_boleto'], 65850.00)
+        self.assertEqual(out['razao_social'], 'ARMAZEM LACERDA LTDA')
+
+    def test_ocr_bom_nao_e_sobrescrito_por_existente_ruim(self):
+        doc = SimpleNamespace(
+            numero_nf='2027',
+            nf_extraida='2027',
+            valor=None,
+            data_vencimento=None,
+            razao_social=None,
+            cnpj=None,
+        )
+        out = _preservar_metadados_documento_existente(
+            doc,
+            {'numero_nf': '28416', 'valor_boleto': 65850.00},
+        )
+        self.assertEqual(out['numero_nf'], '28416')
+        self.assertEqual(out['valor_boleto'], 65850.00)
+
+
+class TestArmazemLacerda(unittest.TestCase):
+    def test_detecta_pelo_nome_arquivo(self):
+        self.assertTrue(
+            _detectar_armazem_lacerda(
+                nome_arquivo='2027-01-07_ARMAZEM_LACERDA_LTDA_NF28416.pdf',
+            )
+        )
+
+    def test_detecta_cnpj_e_variante_ocr(self):
+        self.assertTrue(_detectar_armazem_lacerda(cnpj='10.018.117/0001-56'))
+        self.assertTrue(_detectar_armazem_lacerda(cnpj='010.018.117/0001-56'))
+
+    def test_detecta_corel(self):
+        self.assertTrue(
+            _detectar_armazem_lacerda(razao='COREL COM REPRESENTACOES LTDA')
+        )
+
+    def test_nao_confunde_com_paty(self):
+        self.assertFalse(
+            _detectar_armazem_lacerda(
+                texto='COMERCIAL PATY IMPORTACAO LTDA',
+                nome_arquivo='boleto_paty_13084.pdf',
+            )
+        )
 
 
 if __name__ == '__main__':
