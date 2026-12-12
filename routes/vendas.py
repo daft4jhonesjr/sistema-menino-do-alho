@@ -1477,6 +1477,134 @@ def buscar_clientes_vendas():
     })
 
 
+def _agregar_graficos_situacao_e_pendentes(query_factory, eh_pedido_sql):
+    """Totais de "Por Situação" e "Pendentes por Pagamento" pelo saldo real.
+
+    A face da linha é ``preco_venda * quantidade_venda``, zerada quando
+    ``tipo_operacao`` é PERDA. ``valor_pago`` entra limitado a essa face
+    (nunca negativo, nunca acima do total).
+
+    Fatias em aberto (o que ainda é a receber, fora fornecedor PEDIDO):
+    PENDENTE e PARCIAL usam o saldo. O que já foi recebido numa linha
+    PARCIAL sai da fatia PARCIAL e entra em PAGO. Linha PAGO legada, com
+    ``valor_pago`` zerado, continua pela face inteira.
+
+    A soma PENDENTE + PARCIAL é o mesmo conjunto do gráfico por forma de
+    pagamento: linhas PENDENTE/PARCIAL, não PEDIDO, com saldo maior que zero.
+    """
+    valor_total_expr = Venda.preco_venda * Venda.quantidade_venda
+    filtro_perda = func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA'
+    valor_face = case((filtro_perda, valor_total_expr), else_=0)
+    valor_pago_bruto = func.coalesce(Venda.valor_pago, 0)
+    valor_pago_nao_negativo = case(
+        (valor_pago_bruto > 0, valor_pago_bruto),
+        else_=0,
+    )
+    valor_pago_efetivo = case(
+        (valor_pago_nao_negativo > valor_face, valor_face),
+        else_=valor_pago_nao_negativo,
+    )
+    saldo_aberto_expr = case(
+        (valor_face - valor_pago_efetivo > 0, valor_face - valor_pago_efetivo),
+        else_=0,
+    )
+
+    situacao_norm = func.upper(func.trim(func.coalesce(Venda.situacao, '')))
+    eh_pendente = situacao_norm == 'PENDENTE'
+    eh_parcial = situacao_norm == 'PARCIAL'
+    eh_pago = situacao_norm == 'PAGO'
+    fatia_aberta = situacao_norm.in_(('PENDENTE', 'PARCIAL'))
+    recebivel = and_(filtro_perda, ~eh_pedido_sql)
+    saldo_a_receber = case((recebivel, saldo_aberto_expr), else_=0)
+    pago_de_parcial = case(
+        (and_(eh_parcial, recebivel), valor_pago_efetivo),
+        else_=0,
+    )
+    conta_pago_de_parcial = case(
+        (and_(eh_parcial, recebivel, valor_pago_efetivo > 0), 1),
+        else_=0,
+    )
+    valor_situacao = case(
+        (eh_pendente, saldo_a_receber),
+        (eh_parcial, saldo_a_receber),
+        # PAGO legado entra pela face, mesmo com valor_pago = 0.
+        # Fornecedor PEDIDO marcado PAGO continua aqui, como antes.
+        (eh_pago, valor_face),
+        else_=case(
+            (
+                and_(filtro_perda, or_(~fatia_aberta, ~eh_pedido_sql)),
+                valor_total_expr,
+            ),
+            else_=0,
+        ),
+    )
+    conta_situacao = case(
+        (and_(fatia_aberta, or_(eh_pedido_sql, saldo_aberto_expr <= 0)), 0),
+        else_=1,
+    )
+
+    rows_situacao = query_factory().with_entities(
+        Venda.situacao,
+        func.coalesce(func.sum(conta_situacao), 0),
+        func.coalesce(func.sum(valor_situacao), 0),
+        func.coalesce(func.sum(pago_de_parcial), 0),
+        func.coalesce(func.sum(conta_pago_de_parcial), 0),
+    ).group_by(Venda.situacao).all()
+
+    fatias = {}
+    pago_extra = 0.0
+    pago_extra_count = 0
+    for situacao, count_v, total_v, pago_v, conta_pago_v in rows_situacao:
+        pago_extra += float(pago_v or 0)
+        pago_extra_count += int(conta_pago_v or 0)
+        chave = str(situacao or '').strip().upper()
+        if not chave:
+            continue
+        slot = fatias.setdefault(chave, {'count': 0, 'total': 0.0})
+        slot['count'] += int(count_v or 0)
+        slot['total'] += float(total_v or 0)
+
+    if pago_extra > 0:
+        slot_pago = fatias.setdefault('PAGO', {'count': 0, 'total': 0.0})
+        slot_pago['total'] += pago_extra
+        if slot_pago['count'] <= 0:
+            slot_pago['count'] = pago_extra_count
+
+    graficos_situacao = {}
+    for chave, slot in fatias.items():
+        if slot['total'] <= 0:
+            continue
+        graficos_situacao[chave] = {
+            'count': slot['count'],
+            'total': slot['total'],
+        }
+
+    rows_pendentes = (
+        query_factory()
+        .filter(situacao_norm.in_(('PENDENTE', 'PARCIAL')))
+        .filter(~eh_pedido_sql)
+        .filter(saldo_aberto_expr > 0)
+        .with_entities(
+            Venda.forma_pagamento,
+            func.count(Venda.id),
+            func.coalesce(func.sum(saldo_aberto_expr), 0),
+        )
+        .group_by(Venda.forma_pagamento)
+        .all()
+    )
+    pendentes_pagamento = {}
+    for forma, count_v, total_v in rows_pendentes:
+        total_f = float(total_v or 0)
+        if total_f <= 0:
+            continue
+        forma_norm = str(forma or '').strip() or 'Não informado'
+        pendentes_pagamento[forma_norm] = {
+            'count': int(count_v or 0),
+            'total': total_f,
+        }
+    return graficos_situacao, pendentes_pagamento
+
+
 @vendas_bp.route('/vendas')
 def listar_vendas():
     """
@@ -2127,39 +2255,11 @@ def listar_vendas():
             q = q.filter(func.upper(func.coalesce(Venda.forma_pagamento, '')) == forma_pagto)
         return q
 
-    # Situação (PENDENTE/PAGO/PARCIAL/PERDA).
-    # Fatias PENDENTE e PARCIAL não levam o valor de fornecedor PEDIDO:
-    # esse dinheiro não é recebível pelo usuário. PAGO e PERDA seguem iguais.
-    _sit_grafico = func.upper(func.coalesce(Venda.situacao, ''))
-    _fatia_aberta = _sit_grafico.in_(('PENDENTE', 'PARCIAL'))
-    _conta_situacao = case(
-        (and_(_fatia_aberta, _eh_pedido_sql), 0),
-        else_=1,
+    # Por Situação e Pendentes por Pagamento: saldo em aberto.
+    # PENDENTE + PARCIAL fecha com o gráfico por forma de pagamento.
+    graficos_data['situacao'], dados_pendentes_pagamento = (
+        _agregar_graficos_situacao_e_pendentes(_query_grafico_base, _eh_pedido_sql)
     )
-    _valor_situacao = case(
-        (
-            and_(_filtro_perda_grafico, or_(~_fatia_aberta, ~_eh_pedido_sql)),
-            _valor_total_expr,
-        ),
-        else_=0,
-    )
-    rows_situacao = _query_grafico_base().with_entities(
-        Venda.situacao,
-        func.coalesce(func.sum(_conta_situacao), 0),
-        func.coalesce(func.sum(_valor_situacao), 0),
-    ).group_by(Venda.situacao).all()
-    for situacao, count_v, total_v in rows_situacao:
-        situacao_norm = str(situacao or '').strip()
-        if not situacao_norm:
-            continue
-        count_i = int(count_v or 0)
-        total_f = float(total_v or 0)
-        if count_i <= 0 and total_f <= 0:
-            continue
-        graficos_data['situacao'][situacao_norm] = {
-            'count': count_i,
-            'total': total_f,
-        }
 
     # Forma de pagamento
     rows_forma = _query_grafico_base().with_entities(
@@ -2193,31 +2293,6 @@ def listar_vendas():
         if not empresa_norm:
             continue
         graficos_data['empresa'][empresa_norm] = {
-            'count': int(count_v or 0),
-            'total': float(total_v or 0),
-        }
-
-    # Pendentes por forma de pagamento (somente situacao == PENDENTE).
-    # Fornecedor PEDIDO não entra: o recebimento é direto com a fornecedora.
-    rows_pendentes_pagamento = (
-        _query_grafico_base()
-        .filter(func.upper(func.coalesce(Venda.situacao, '')) == 'PENDENTE')
-        .filter(~_eh_pedido_sql)
-        .with_entities(
-            Venda.forma_pagamento,
-            func.count(Venda.id),
-            func.coalesce(
-                func.sum(case((_filtro_perda_grafico, _valor_total_expr), else_=0)),
-                0,
-            ),
-        )
-        .group_by(Venda.forma_pagamento)
-        .all()
-    )
-    dados_pendentes_pagamento = {}
-    for forma, count_v, total_v in rows_pendentes_pagamento:
-        forma_norm = str(forma or '').strip() or 'Não informado'
-        dados_pendentes_pagamento[forma_norm] = {
             'count': int(count_v or 0),
             'total': float(total_v or 0),
         }
