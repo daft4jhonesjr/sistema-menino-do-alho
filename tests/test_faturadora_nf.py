@@ -6,10 +6,12 @@ from datetime import date, datetime
 from types import SimpleNamespace
 
 from services.faturadora import (
+    grupo_dentro_limite_transferencia,
     identificar_faturadora_documento,
     montar_chaves_transferencia,
     mesma_faturadora,
     normalizar_empresa_faturadora,
+    obter_raiz_cnpj_cliente,
     resolver_candidatas_por_faturadora,
 )
 
@@ -105,40 +107,155 @@ class TestIdentificarDocumento(unittest.TestCase):
         )
 
 
+_CNPJ_JNS = '24.333.585/0001-10'
+_CNPJ_JNS_FILIAL = '24333585000200'
+_CNPJ_OUTRA = '11.222.333/0001-81'
+
+
+class TestRaizCnpjCliente(unittest.TestCase):
+    def test_devolve_oito_primeiros_digitos_sem_pontuacao(self):
+        venda = SimpleNamespace(
+            id=4,
+            cliente_id=9,
+            cliente=SimpleNamespace(id=9, cnpj=_CNPJ_JNS),
+        )
+        self.assertEqual(obter_raiz_cnpj_cliente(venda), '24333585')
+        filial = SimpleNamespace(
+            id=5,
+            cliente_id=10,
+            cliente=SimpleNamespace(id=10, cnpj=_CNPJ_JNS_FILIAL),
+        )
+        self.assertEqual(obter_raiz_cnpj_cliente(filial), '24333585')
+
+    def test_cnpj_curto_ou_zerado_isola_o_cliente(self):
+        sem = SimpleNamespace(
+            id=1,
+            cliente_id=7,
+            cliente=SimpleNamespace(id=7, cnpj='0'),
+        )
+        zeros = SimpleNamespace(
+            id=2,
+            cliente_id=8,
+            cliente=SimpleNamespace(id=8, cnpj='00.000.000/0000-00'),
+        )
+        self.assertEqual(obter_raiz_cnpj_cliente(sem), 'SEM_CNPJ_CLIENTE_7')
+        self.assertEqual(obter_raiz_cnpj_cliente(zeros), 'SEM_CNPJ_CLIENTE_8')
+        self.assertNotEqual(obter_raiz_cnpj_cliente(sem), obter_raiz_cnpj_cliente(zeros))
+
+    def test_sem_cliente_isola_a_venda(self):
+        venda = SimpleNamespace(id=15, cliente_id=None, cliente=None)
+        self.assertEqual(obter_raiz_cnpj_cliente(venda), 'SEM_CNPJ_VENDA_15')
+
+    def test_dict_da_listagem_usa_cliente_cnpj(self):
+        pedido = {
+            'cliente_cnpj': _CNPJ_OUTRA,
+            'cliente_id': 3,
+            'primeira_venda_id': 8,
+        }
+        self.assertEqual(obter_raiz_cnpj_cliente(pedido), '11222333')
+
+
 class TestTransferencia(unittest.TestCase):
     def test_nf_7804_destak_nao_agrupa_com_paty(self):
         linhas = [
-            ('7804', 'DESTAK', 1, date(2026, 12, 1)),
-            ('7804', 'PATY', 2, date(2026, 12, 2)),
+            ('7804', 'DESTAK', 1, date(2026, 12, 1), _CNPJ_JNS),
+            ('7804', 'PATY', 2, date(2026, 12, 2), _CNPJ_JNS_FILIAL),
         ]
         self.assertEqual(montar_chaves_transferencia(linhas), set())
 
     def test_duas_paty_marcam_transferencia_e_destak_fica_de_fora(self):
         linhas = [
-            ('7804', 'PATY', 1, date(2026, 12, 1)),
-            ('NF-7804', 'COMERCIAL PATY', 2, date(2026, 12, 3)),
-            ('7804', 'DESTAK', 3, date(2026, 12, 4)),
+            ('7804', 'PATY', 1, date(2026, 12, 1), _CNPJ_JNS),
+            ('NF-7804', 'COMERCIAL PATY', 2, date(2026, 12, 3), _CNPJ_JNS_FILIAL),
+            ('7804', 'DESTAK', 3, date(2026, 12, 4), _CNPJ_JNS),
         ]
         chaves = montar_chaves_transferencia(linhas)
-        self.assertIn(('7804', 'PATY'), chaves)
-        self.assertNotIn(('7804', 'DESTAK'), chaves)
+        self.assertIn(('7804', 'PATY', '24333585'), chaves)
+        self.assertNotIn(('7804', 'DESTAK', '24333585'), chaves)
+
+    def test_mesma_nf_e_faturadora_com_raizes_diferentes_nao_agrupa(self):
+        linhas = [
+            ('7818', 'PATY', 1, date(2026, 12, 1), _CNPJ_JNS),
+            ('7818', 'PATY', 2, date(2026, 12, 2), _CNPJ_OUTRA),
+        ]
+        self.assertEqual(montar_chaves_transferencia(linhas), set())
+
+    def test_matriz_e_filial_mesma_raiz_marcam_transferencia(self):
+        linhas = [
+            ('7818', 'PATY', 10, date(2026, 12, 1), _CNPJ_JNS),
+            ('7818', 'PATY', 11, date(2026, 12, 2), _CNPJ_JNS_FILIAL),
+        ]
+        self.assertEqual(
+            montar_chaves_transferencia(linhas),
+            {('7818', 'PATY', '24333585')},
+        )
+
+    def test_sem_cnpj_nao_agrupa_clientes_diferentes(self):
+        linhas = [
+            ('7818', 'PATY', 1, date(2026, 12, 1), ''),
+            ('7818', 'PATY', 2, date(2026, 12, 2), None),
+            ('7818', 'PATY', 3, date(2026, 12, 3), '00000000000000'),
+        ]
+        self.assertEqual(montar_chaves_transferencia(linhas), set())
+
+    def test_mesmo_cliente_sem_cnpj_em_duas_datas_agrupa(self):
+        linhas = [
+            ('7818', 'PATY', 1, date(2026, 12, 1), ''),
+            ('7818', 'PATY', 1, date(2026, 12, 2), None),
+        ]
+        self.assertEqual(
+            montar_chaves_transferencia(linhas),
+            {('7818', 'PATY', 'SEM_CNPJ_CLIENTE_1')},
+        )
+
+    def test_quatro_pedidos_nao_marcam_transferencia(self):
+        linhas = [
+            ('7818', 'PATY', i, date(2026, 12, i), _CNPJ_JNS)
+            for i in range(1, 5)
+        ]
+        self.assertEqual(montar_chaves_transferencia(linhas), set())
+
+    def test_tres_pedidos_mesma_raiz_marcam_transferencia(self):
+        linhas = [
+            ('7818', 'PATY', i, date(2026, 12, i), _CNPJ_JNS_FILIAL)
+            for i in range(1, 4)
+        ]
+        self.assertEqual(
+            montar_chaves_transferencia(linhas),
+            {('7818', 'PATY', '24333585')},
+        )
 
     def test_pedido_com_varios_itens_nao_e_transferencia(self):
         dia = date(2026, 12, 1)
         linhas = [
-            ('7804', 'DESTAK', 1, dia),
-            ('7804', 'DESTAK', 1, datetime(2026, 12, 1, 15, 0)),
+            ('7804', 'DESTAK', 1, dia, _CNPJ_JNS),
+            ('7804', 'DESTAK', 1, datetime(2026, 12, 1, 15, 0), _CNPJ_JNS),
         ]
         self.assertEqual(montar_chaves_transferencia(linhas), set())
 
     def test_sem_faturadora_so_agrupa_com_vazia(self):
         linhas = [
-            ('7804', 'NENHUM', 1, date(2026, 12, 1)),
-            ('7804', None, 2, date(2026, 12, 2)),
-            ('7804', 'PATY', 3, date(2026, 12, 3)),
+            ('7804', 'NENHUM', 1, date(2026, 12, 1), _CNPJ_JNS),
+            ('7804', None, 2, date(2026, 12, 2), _CNPJ_JNS_FILIAL),
+            ('7804', 'PATY', 3, date(2026, 12, 3), _CNPJ_JNS),
         ]
         chaves = montar_chaves_transferencia(linhas)
-        self.assertEqual(chaves, {('7804', '')})
+        self.assertEqual(chaves, {('7804', '', '24333585')})
+
+    def test_limite_de_tres_pedidos_na_propagacao(self):
+        def _pedido(cid, dia):
+            return SimpleNamespace(cliente_id=cid, data_venda=date(2026, 12, dia))
+
+        self.assertFalse(grupo_dentro_limite_transferencia([_pedido(1, 1)]))
+        self.assertTrue(grupo_dentro_limite_transferencia([
+            _pedido(1, 1), _pedido(1, 1), _pedido(2, 2),
+        ]))
+        self.assertTrue(grupo_dentro_limite_transferencia([
+            _pedido(i, i) for i in range(1, 4)
+        ]))
+        self.assertFalse(grupo_dentro_limite_transferencia([
+            _pedido(i, i) for i in range(1, 5)
+        ]))
 
 
 class TestResolverVinculo(unittest.TestCase):

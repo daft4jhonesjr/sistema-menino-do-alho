@@ -86,6 +86,7 @@ import cloudinary.uploader
 from services.faturadora import (
     identificar_faturadora_documento,
     normalizar_empresa_faturadora,
+    obter_raiz_cnpj_cliente,
     resolver_candidatas_por_faturadora,
 )
 import smtplib
@@ -2557,36 +2558,52 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                                 f"'{fat_venda or 'SEM FATURADORA'}' → Venda {venda_id} (Cliente: {cliente_nome})"
                             )
                     elif 2 <= len(vendas_validas) <= 3:
-                        # TRANSFERÊNCIA: mesma NF e mesma faturadora, até 3 pedidos.
+                        # TRANSFERÊNCIA: mesma NF, mesma faturadora e mesma raiz
+                        # de CNPJ do cliente, até 3 pedidos. Empresas diferentes
+                        # (JNS x outra) não recebem o documento uma da outra.
                         _fats_grupo = {
                             normalizar_empresa_faturadora(v.empresa_faturadora)
                             for v in vendas_validas
                         }
-                        if len(_fats_grupo) != 1:
+                        _raizes_grupo = {obter_raiz_cnpj_cliente(v) for v in vendas_validas}
+                        if len(_fats_grupo) != 1 or len(_raizes_grupo) != 1:
                             _bloqueio_faturadora = True
                             venda_match = None
                             venda_id = None
-                            _msg_grupo = (
-                                f"NF {nf_str} aparece em faturadoras diferentes "
-                                f"({', '.join(sorted((f or 'SEM FATURADORA') for f in _fats_grupo))}). "
-                                f"Vínculo automático não realizado."
-                            )
+                            if len(_raizes_grupo) != 1:
+                                _msg_grupo = (
+                                    f"NF {nf_str} aparece em {len(_raizes_grupo)} raízes de CNPJ "
+                                    f"diferentes. Não é transferência entre matriz e filial. "
+                                    f"Vínculo automático não realizado."
+                                )
+                            else:
+                                _msg_grupo = (
+                                    f"NF {nf_str} aparece em faturadoras diferentes "
+                                    f"({', '.join(sorted((f or 'SEM FATURADORA') for f in _fats_grupo))}). "
+                                    f"Vínculo automático não realizado."
+                                )
                             _log_detalhado(f"⚠️ {_msg_grupo}")
-                            app.logger.warning("[vinculo-faturadora] %s", _msg_grupo)
+                            _tag_log = (
+                                "[vinculo-cnpj]" if len(_raizes_grupo) != 1
+                                else "[vinculo-faturadora]"
+                            )
+                            app.logger.warning("%s %s", _tag_log, _msg_grupo)
                             resultado['mensagens'].append(f"⚠️ {_msg_grupo}")
                         else:
                             venda_match = vendas_validas[0]
                             venda_id = vendas_validas[0].id
                             _vendas_extras = vendas_validas[1:]
                             _fat_grupo = next(iter(_fats_grupo)) or 'SEM FATURADORA'
+                            _raiz_grupo = next(iter(_raizes_grupo))
                             clientes_lista = [v.cliente.nome_cliente for v in vendas_validas]
                             _log_detalhado(
                                 f"🔀 TRANSFERÊNCIA DETECTADA: {len(vendas_validas)} vendas com NF '{nf_limpa}' "
-                                f"e faturadora '{_fat_grupo}'. "
+                                f"faturadora '{_fat_grupo}' e raiz CNPJ '{_raiz_grupo}'. "
                                 f"Vinculando a todos. Clientes: {', '.join(clientes_lista)}"
                             )
                             resultado['mensagens'].append(
-                                f"🔀 NF {nf_str} ({_fat_grupo}): transferência entre {len(vendas_validas)} filiais. "
+                                f"🔀 NF {nf_str} ({_fat_grupo}): transferência entre {len(vendas_validas)} filiais "
+                                f"(raiz CNPJ {_raiz_grupo}). "
                                 f"Documento vinculado a: {', '.join(clientes_lista)}."
                             )
                             app.logger.debug(
@@ -2735,7 +2752,7 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                                 f"DEBUG: tipo '{tipo}' sem coluna de vínculo; '{arquivo}' não foi gravado na venda {vv.id}"
                             )
 
-                    # TRANSFERÊNCIA: aplicar o mesmo documento às filiais extras (2ª e 3ª venda da mesma NF).
+                    # TRANSFERÊNCIA: filiais extras já filtradas (mesma NF, faturadora e raiz de CNPJ, até 3).
                     for _venda_extra in _vendas_extras:
                         if tipo in ('BOLETO', 'NOTA_FISCAL'):
                             _gravar_caminhos_documento(

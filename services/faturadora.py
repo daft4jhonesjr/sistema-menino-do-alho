@@ -1,7 +1,9 @@
-"""Chave composta NF + empresa faturadora.
+"""Chave composta NF + empresa faturadora + raiz do CNPJ do cliente.
 
 Duas faturadoras (PATY e DESTAK, por exemplo) podem emitir a mesma
 numeração. Comparar só o número cruza pedido, boleto e nota fiscal.
+Matriz e filial compartilham os 8 primeiros dígitos do CNPJ; empresas
+diferentes, não — a mesma NF na mesma faturadora não basta.
 O nome curto gravado na venda (``PATY``, ``DESTAK``) nem sempre é o que
 o OCR lê na razão social do emitente (``COMERCIAL PATY IMPORTACAO LTDA``).
 """
@@ -184,18 +186,110 @@ def _data_pedido(data_venda):
     return data_venda
 
 
-def montar_chaves_transferencia(linhas):
-    """Pares ``(nf_digitos, faturadora)`` com mais de um pedido.
+# Transferência entre matriz e filial: 2 ou 3 pedidos. Acima disso a NF
+# repetida é ambiguidade (o vínculo automático já recusa mais de 3).
+_MAX_PEDIDOS_TRANSFERENCIA = 3
 
-    ``linhas`` é um iterável de ``(nf, empresa_faturadora, cliente_id, data)``.
+
+def _raiz_cnpj_cliente(cnpj, cliente_id=None, venda_id=None) -> str:
+    """8 primeiros dígitos, ou sentinela única se o CNPJ for vazio/inválido.
+
+    ``00000000`` (e o placeholder ``00000000000000`` de consumidor final)
+    não é raiz de empresa: cai no mesmo fallback de CNPJ ausente, para
+    clientes sem cadastro nunca serem tratados como filial um do outro.
+    """
+    limpo = re.sub(r'\D', '', str(cnpj or ''))
+    if len(limpo) >= 8:
+        raiz = limpo[:8]
+        if raiz != '00000000':
+            return raiz
+    if cliente_id is not None:
+        return f'SEM_CNPJ_CLIENTE_{cliente_id}'
+    if venda_id is not None:
+        return f'SEM_CNPJ_VENDA_{venda_id}'
+    return 'SEM_CNPJ_DESCONHECIDO'
+
+
+def obter_raiz_cnpj_cliente(venda) -> str:
+    """Raiz do CNPJ do cliente da venda (8 primeiros dígitos).
+
+    O CNPJ fica em ``venda.cliente.cnpj`` (não há coluna de CNPJ em
+    ``Venda``). Também aceita o dict do pedido da listagem
+    (``cliente_cnpj`` / ``cliente_id``). Pontuação é ignorada.
+    Sem CNPJ válido, devolve ``SEM_CNPJ_CLIENTE_{id}`` ou
+    ``SEM_CNPJ_VENDA_{id}`` para não agrupar empresas diferentes.
+    """
+    if venda is None:
+        return 'SEM_CNPJ_DESCONHECIDO'
+
+    cnpj = None
+    cliente_id = None
+    venda_id = None
+    cliente = None
+    if isinstance(venda, dict):
+        cnpj = venda.get('cliente_cnpj', venda.get('cnpj'))
+        cliente_id = venda.get('cliente_id')
+        venda_id = venda.get('id', venda.get('primeira_venda_id'))
+        cliente = venda.get('cliente')
+    else:
+        cliente = getattr(venda, 'cliente', None)
+        cliente_id = getattr(venda, 'cliente_id', None)
+        venda_id = getattr(venda, 'id', None)
+
+    if cliente is not None:
+        if cliente_id is None:
+            cliente_id = getattr(cliente, 'id', None)
+        if not str(cnpj or '').strip():
+            cnpj = getattr(cliente, 'cnpj', None)
+    return _raiz_cnpj_cliente(cnpj, cliente_id=cliente_id, venda_id=venda_id)
+
+
+def chave_pedido_transferencia(venda):
+    """Pedido lógico para transferência: cliente + data (não cada item)."""
+    if isinstance(venda, dict):
+        cliente_id = venda.get('cliente_id')
+        data_venda = venda.get('data_venda')
+    else:
+        cliente_id = getattr(venda, 'cliente_id', None)
+        data_venda = getattr(venda, 'data_venda', None)
+    return (cliente_id, _data_pedido(data_venda))
+
+
+def qtd_pedidos_transferencia(vendas) -> int:
+    """Quantidade de pedidos distintos (cliente + data) numa lista de vendas."""
+    return len({chave_pedido_transferencia(v) for v in (vendas or [])})
+
+
+def grupo_dentro_limite_transferencia(vendas) -> bool:
+    """True se há 2 ou 3 pedidos distintos (matriz/filial, no máximo 3)."""
+    return 1 < qtd_pedidos_transferencia(vendas) <= _MAX_PEDIDOS_TRANSFERENCIA
+
+
+def montar_chaves_transferencia(linhas):
+    """Triplas ``(nf_digitos, faturadora, raiz_cnpj)`` com 2 ou 3 pedidos.
+
+    ``linhas`` é um iterável de
+    ``(nf, empresa_faturadora, cliente_id, data[, cnpj[, venda_id]])``.
     Pedido = cliente + data, para um pedido com vários itens não virar
-    transferência. Faturadora vazia só agrupa com outra vazia.
+    transferência. A raiz do CNPJ do cliente entra na chave: matriz e
+    filial (mesmos 8 primeiros dígitos) agrupam; empresas diferentes,
+    não. Faturadora vazia só agrupa com outra vazia. O chamador já
+    restringe ao ``empresa_id`` do tenant.
     """
     grupos = {}
-    for nf, fat, cliente_id, data_venda in linhas:
+    for linha in linhas:
+        nf, fat, cliente_id, data_venda = linha[0], linha[1], linha[2], linha[3]
+        cnpj = linha[4] if len(linha) > 4 else None
+        venda_id = linha[5] if len(linha) > 5 else None
         nk = nf_digitos(nf)
         if not nk:
             continue
         fk = normalizar_empresa_faturadora(fat)
-        grupos.setdefault((nk, fk), set()).add((cliente_id, _data_pedido(data_venda)))
-    return {chave for chave, pedidos in grupos.items() if len(pedidos) > 1}
+        raiz = _raiz_cnpj_cliente(cnpj, cliente_id=cliente_id, venda_id=venda_id)
+        grupos.setdefault((nk, fk, raiz), set()).add(
+            (cliente_id, _data_pedido(data_venda)),
+        )
+    return {
+        chave for chave, pedidos in grupos.items()
+        if 1 < len(pedidos) <= _MAX_PEDIDOS_TRANSFERENCIA
+    }

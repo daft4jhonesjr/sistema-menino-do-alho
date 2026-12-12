@@ -88,7 +88,12 @@ from services.pdf_embed import (
 )
 from services.files_utils import _deletar_cloudinary_seguro
 from services.vendas_services import _vendas_do_pedido
-from services.faturadora import normalizar_empresa_faturadora
+from services.faturadora import (
+    grupo_dentro_limite_transferencia,
+    normalizar_empresa_faturadora,
+    obter_raiz_cnpj_cliente,
+    qtd_pedidos_transferencia,
+)
 from services.documentos_services import (
     _processar_documento, _processar_pdf,
     _processar_documentos_pendentes,
@@ -1794,7 +1799,12 @@ def vincular_documento_venda(id):
             return jsonify(ok=False, mensagem='venda_id inválido.'), 400
         flash('Pedido inválido.', 'error')
         return redirect(url_for('dashboard.dashboard'))
-    venda = query_tenant(Venda).filter_by(id=venda_id).first()
+    venda = (
+        query_tenant(Venda)
+        .options(joinedload(Venda.cliente))
+        .filter_by(id=venda_id)
+        .first()
+    )
     if not venda:
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
             return jsonify(ok=False, mensagem='Pedido não encontrado.'), 404
@@ -1867,16 +1877,22 @@ def vincular_documento_venda(id):
             ler_vencimento=is_boleto and data_venc_boleto is None,
         )
 
-        # Cascata por NF + empresa faturadora: replica o arquivo nas outras
-        # vendas do tenant com o mesmo número e a mesma faturadora
-        # (campo ainda vazio). NF igual de outra faturadora fica de fora.
+        # Cascata por NF + empresa faturadora + raiz do CNPJ do cliente:
+        # replica o arquivo nas outras vendas do tenant com o mesmo número,
+        # a mesma faturadora e a mesma raiz (matriz/filial, 8 dígitos).
+        # NF igual de outra faturadora ou de outra empresa fica de fora.
+        # No máximo 3 pedidos distintos (origem + filiais).
         nf_venda = (venda.nf or '').strip()
         fat_origem = normalizar_empresa_faturadora(venda.empresa_faturadora)
+        raiz_origem = obter_raiz_cnpj_cliente(venda)
+        eid_origem = getattr(venda, 'empresa_id', None)
         ignoradas_faturadora = 0
+        ignoradas_raiz = 0
         if nf_venda and nf_venda != '-':
             nf_digits = re.sub(r'\D', '', nf_venda) or nf_venda
             candidatas = (
                 query_tenant(Venda)
+                .options(joinedload(Venda.cliente))
                 .filter(
                     Venda.id != venda.id,
                     Venda.nf.isnot(None),
@@ -1886,6 +1902,7 @@ def vincular_documento_venda(id):
                 .all()
             )
             ids_pedido = {getattr(v, 'id', None) for v in vendas_pedido}
+            irmas = []
             for outra in candidatas:
                 if outra.id in ids_pedido:
                     continue
@@ -1893,18 +1910,35 @@ def vincular_documento_venda(id):
                 nf_outra_key = re.sub(r'\D', '', nf_outra) or nf_outra
                 if nf_outra_key != nf_digits:
                     continue
+                if getattr(outra, 'empresa_id', None) != eid_origem:
+                    continue
                 if normalizar_empresa_faturadora(outra.empresa_faturadora) != fat_origem:
                     ignoradas_faturadora += 1
                     continue
-                _gravar_caminhos_documento(
-                    [outra],
-                    tipo_resolvido,
-                    path,
-                    data_vencimento=(
-                        data_venc_boleto if is_boleto and not outra.data_vencimento else None
-                    ),
-                    somente_se_vazio=True,
-                    ler_vencimento=is_boleto and not outra.data_vencimento and data_venc_boleto is None,
+                if obter_raiz_cnpj_cliente(outra) != raiz_origem:
+                    ignoradas_raiz += 1
+                    continue
+                irmas.append(outra)
+
+            # 2 ou 3 pedidos: transferência. Acima disso não propaga.
+            _grupo_irmaos = [venda, *irmas]
+            if grupo_dentro_limite_transferencia(_grupo_irmaos):
+                for outra in irmas:
+                    _gravar_caminhos_documento(
+                        [outra],
+                        tipo_resolvido,
+                        path,
+                        data_vencimento=(
+                            data_venc_boleto if is_boleto and not outra.data_vencimento else None
+                        ),
+                        somente_se_vazio=True,
+                        ler_vencimento=is_boleto and not outra.data_vencimento and data_venc_boleto is None,
+                    )
+            elif qtd_pedidos_transferencia(_grupo_irmaos) > 3:
+                current_app.logger.info(
+                    "[vincular_documento_venda] NF %s: cascata não aplicada "
+                    "(grupo acima de 3 pedidos com a mesma faturadora e raiz de CNPJ).",
+                    nf_venda,
                 )
 
         if ignoradas_faturadora:
@@ -1914,6 +1948,14 @@ def vincular_documento_venda(id):
                 nf_venda,
                 ignoradas_faturadora,
                 fat_origem or 'SEM FATURADORA',
+            )
+        if ignoradas_raiz:
+            current_app.logger.info(
+                "[vincular_documento_venda] NF %s: %s venda(s) ignorada(s) "
+                "por raiz de CNPJ diferente de '%s'.",
+                nf_venda,
+                ignoradas_raiz,
+                raiz_origem,
             )
 
         _sincronizar_documentos_pendentes_apos_vinculo(

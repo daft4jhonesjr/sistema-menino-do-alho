@@ -93,10 +93,13 @@ from services.vencimento_boleto import (
     registrar_prazo_comercial,
 )
 from services.faturadora import (
+    grupo_dentro_limite_transferencia,
     identificar_faturadora_documento,
     montar_chaves_transferencia,
     nf_digitos,
     normalizar_empresa_faturadora,
+    obter_raiz_cnpj_cliente,
+    qtd_pedidos_transferencia,
 )
 from services.fornecedor_pedido import (
     expr_eh_fornecedor_pedido,
@@ -2016,9 +2019,11 @@ def listar_vendas():
     if filtro_vencidos:
         pedidos_agrupados = [p for p in pedidos_agrupados if p.get('is_vencido_para_abatimento')]
 
-    # Transferência: par (NF, empresa faturadora) compartilhado entre pedidos
-    # do mesmo tenant. NF 7804 da DESTAK não herda tag nem boleto da PATY.
+    # Transferência: (NF, empresa faturadora, raiz do CNPJ do cliente)
+    # no mesmo tenant. Matriz e filial compartilham os 8 primeiros
+    # dígitos; JNS e outra empresa com a mesma NF não herdam tag nem boleto.
     # Conta pedidos distintos (cliente + data), não linhas de item.
+    # A tag só entra com 2 ou 3 pedidos nesse grupo.
     # A herança de boleto abaixo é a sincronização de transferências
     # (não há rota /api/vendas/sincronizar_transferencias).
     _rows_nf_fat = (
@@ -2027,7 +2032,10 @@ def listar_vendas():
             Venda.empresa_faturadora,
             Venda.cliente_id,
             Venda.data_venda,
+            Cliente.cnpj,
+            Venda.id,
         )
+        .outerjoin(Cliente, Cliente.id == Venda.cliente_id)
         .filter(
             Venda.empresa_id == empresa_id_atual(),
             Venda.nf.isnot(None),
@@ -2039,16 +2047,19 @@ def listar_vendas():
     chaves_transferencia = montar_chaves_transferencia(_rows_nf_fat)
     # O template usa ``pedido.is_transferencia``. Este conjunto não é mais
     # a lista crua de NFs (isso recolocava a tag só pelo número).
-    nfs_multiplas = {f'{nk}|{fk}' for nk, fk in chaves_transferencia}
+    nfs_multiplas = {f'{nk}|{fk}|{raiz}' for nk, fk, raiz in chaves_transferencia}
 
     _nf_grupos: dict = {}
     for _p in pedidos_agrupados:
         _nf = (_p.get('nf') or '').strip()
         _nf_key = nf_digitos(_nf) if _nf and _nf != '-' else ''
         _fat_key = normalizar_empresa_faturadora(_p.get('empresa_faturadora'))
-        _p['is_transferencia'] = bool(_nf_key and (_nf_key, _fat_key) in chaves_transferencia)
+        _raiz_key = obter_raiz_cnpj_cliente(_p)
+        _p['is_transferencia'] = bool(
+            _nf_key and (_nf_key, _fat_key, _raiz_key) in chaves_transferencia
+        )
         if _p['is_transferencia'] and _nf_key:
-            _nf_grupos.setdefault((_nf_key, _fat_key), []).append(_p)
+            _nf_grupos.setdefault((_nf_key, _fat_key, _raiz_key), []).append(_p)
 
     houve_alteracao_transferencia = False
     for _grupo in _nf_grupos.values():
@@ -4948,6 +4959,31 @@ def _documento_existe_para_caminho(caminho):
     ).limit(1).first() is not None
 
 
+def _documento_serve_raiz_cliente(doc, venda_atual, raiz_atual):
+    """True se o PDF pode ser copiado para uma venda desta raiz de CNPJ.
+
+    Documento sem venda dona (órfão na fila) não tem cliente de origem
+    para comparar. Documento já ligado a uma venda só serve se essa
+    venda for do mesmo tenant e da mesma raiz (matriz/filial).
+    """
+    vid = getattr(doc, 'venda_id', None)
+    if not vid:
+        return True
+    if vid == getattr(venda_atual, 'id', None):
+        return True
+    dona = (
+        query_tenant(Venda)
+        .options(joinedload(Venda.cliente))
+        .filter_by(id=vid)
+        .first()
+    )
+    if dona is None:
+        return False
+    if getattr(dona, 'empresa_id', None) != getattr(venda_atual, 'empresa_id', None):
+        return False
+    return obter_raiz_cnpj_cliente(dona) == raiz_atual
+
+
 def _documento_serve_faturadora(doc, fat_atual, conflito_fat):
     """True se o PDF pode ser copiado para uma venda desta faturadora.
 
@@ -5011,13 +5047,20 @@ def _precisa_clonar_caminho(caminho):
 def clonar_documentos_por_nf(id):
     """Copia ``caminho_nf`` / ``caminho_boleto`` de outra venda com a mesma NF.
 
-    Exige a mesma empresa faturadora (e o mesmo tenant, via ``query_tenant``).
-    NF 7804 da DESTAK não copia o PDF da PATY.
+    Exige a mesma empresa faturadora, a mesma raiz de CNPJ do cliente
+    (8 primeiros dígitos, matriz/filial) e o mesmo tenant
+    (via ``query_tenant``). NF 7804 da DESTAK não copia o PDF da PATY,
+    e a mesma NF de outra empresa (raiz de CNPJ diferente) também não.
 
     Campos reais no modelo: ``caminho_nf`` e ``caminho_boleto``
     (não existem ``arquivo_nf`` / ``arquivo_boleto``).
     """
-    venda_atual = query_tenant(Venda).filter_by(id=id).first()
+    venda_atual = (
+        query_tenant(Venda)
+        .options(joinedload(Venda.cliente))
+        .filter_by(id=id)
+        .first()
+    )
     if not venda_atual:
         return jsonify({
             'ok': False,
@@ -5054,6 +5097,7 @@ def clonar_documentos_por_nf(id):
     # Busca outras vendas do tenant com NF preenchida e ao menos um caminho.
     candidatas = (
         query_tenant(Venda)
+        .options(joinedload(Venda.cliente))
         .filter(
             Venda.id != venda_atual.id,
             Venda.nf.isnot(None),
@@ -5064,6 +5108,8 @@ def clonar_documentos_por_nf(id):
         .all()
     )
     _fat_atual = normalizar_empresa_faturadora(venda_atual.empresa_faturadora)
+    _raiz_atual = obter_raiz_cnpj_cliente(venda_atual)
+    _eid_atual = getattr(venda_atual, 'empresa_id', None)
     mesmo_nf = [v for v in candidatas if _nf_chave_doc(v.nf) == nf_chave]
     conflito_fat = any(
         normalizar_empresa_faturadora(v.empresa_faturadora) != _fat_atual
@@ -5072,6 +5118,8 @@ def clonar_documentos_por_nf(id):
     outras_vendas = [
         v for v in mesmo_nf
         if normalizar_empresa_faturadora(v.empresa_faturadora) == _fat_atual
+        and obter_raiz_cnpj_cliente(v) == _raiz_atual
+        and getattr(v, 'empresa_id', None) == _eid_atual
     ]
 
     cn_fonte = None
@@ -5131,6 +5179,8 @@ def clonar_documentos_por_nf(id):
                 continue
             if not _documento_serve_faturadora(doc, _fat_atual, conflito_fat):
                 continue
+            if not _documento_serve_raiz_cliente(doc, venda_atual, _raiz_atual):
+                continue
             caminho_doc = (doc.url_arquivo or doc.caminho_arquivo or '').strip()
             if not caminho_doc:
                 continue
@@ -5159,13 +5209,17 @@ def clonar_documentos_por_nf(id):
             'status': 'warning',
             'mensagem': (
                 f'Nenhum arquivo de NF ou Boleto encontrado para a nota {nf_raw!r}'
-                f' da faturadora {_fat_atual or "sem faturadora"}. '
-                f'Verifique se outro pedido desta mesma faturadora já possui documentos anexados.'
+                f' da faturadora {_fat_atual or "sem faturadora"}'
+                f' no mesmo grupo de CNPJ (matriz/filial). '
+                f'Verifique se outro pedido desta mesma faturadora e da mesma '
+                f'raiz de CNPJ já possui documentos anexados.'
             ),
             'error': (
                 f'Nenhum arquivo de NF ou Boleto encontrado para a nota {nf_raw!r}'
-                f' da faturadora {_fat_atual or "sem faturadora"}. '
-                f'Verifique se outro pedido desta mesma faturadora já possui documentos anexados.'
+                f' da faturadora {_fat_atual or "sem faturadora"}'
+                f' no mesmo grupo de CNPJ (matriz/filial). '
+                f'Verifique se outro pedido desta mesma faturadora e da mesma '
+                f'raiz de CNPJ já possui documentos anexados.'
             ),
         }), 400
 
@@ -5174,12 +5228,23 @@ def clonar_documentos_por_nf(id):
     if venda_atual.id not in ids_alvos:
         alvos.insert(0, venda_atual)
 
-    # Cascata: outras vendas do tenant com a mesma NF e a mesma faturadora.
-    for outra in outras_vendas:
-        if outra.id in ids_alvos:
-            continue
-        alvos.append(outra)
-        ids_alvos.add(outra.id)
+    # Cascata: outras vendas do tenant com a mesma NF, a mesma faturadora
+    # e a mesma raiz de CNPJ do cliente (matriz/filial). ``outras_vendas``
+    # já foi filtrada por esses três fatores e pelo ``empresa_id``.
+    # Só propaga quando o grupo tem 2 ou 3 pedidos distintos.
+    irmas_clone = [outra for outra in outras_vendas if outra.id not in ids_alvos]
+    _grupo_clone = [venda_atual, *irmas_clone]
+    if grupo_dentro_limite_transferencia(_grupo_clone):
+        for outra in irmas_clone:
+            alvos.append(outra)
+            ids_alvos.add(outra.id)
+    elif qtd_pedidos_transferencia(_grupo_clone) > 3:
+        current_app.logger.info(
+            "[clonar_documentos] NF %s: cascata não aplicada "
+            "(grupo acima de 3 pedidos, raiz de CNPJ %s).",
+            nf_raw,
+            _raiz_atual,
+        )
 
     arquivos_copiados = 0
     copiou_nf = False
