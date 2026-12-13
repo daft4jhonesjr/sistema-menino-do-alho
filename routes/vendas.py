@@ -1660,12 +1660,12 @@ def _agregar_graficos_situacao_e_pendentes(query_factory, eh_pedido_sql):
     return graficos_situacao, pendentes_pagamento
 
 
-def _valor_boleto_de_documento(doc):
-    """Valor de um Documento do tipo BOLETO, ou None se não houver valor > 0."""
+_NF_COPIA_VAZIA = frozenset({'-', 'S/N', 'SN', 'N/A', 'NA', 'NONE'})
+
+
+def _valor_positivo_documento(doc):
+    """Valor oficial do Documento, ou None quando não há ``valor > 0``."""
     if doc is None:
-        return None
-    tipo = str(getattr(doc, 'tipo', '') or '').strip().upper()
-    if tipo != 'BOLETO':
         return None
     bruto = getattr(doc, 'valor', None)
     if bruto is None:
@@ -1677,6 +1677,30 @@ def _valor_boleto_de_documento(doc):
     if valor > 0:
         return valor
     return None
+
+
+def _nf_chave_copia(nf_val):
+    """NF só com dígitos, sem zeros à esquerda, para agrupar ``07775`` e ``7775``."""
+    digitos = nf_digitos(nf_val)
+    if not digitos or not str(digitos).isdigit():
+        return ''
+    sem_zeros = str(digitos).lstrip('0')
+    return sem_zeros or '0'
+
+
+def _nf_busca_documento(nf_val):
+    """Variantes do número para casar ``Documento.numero_nf`` numa única consulta."""
+    bruto = str(nf_val or '').strip()
+    if not bruto or bruto.upper() in _NF_COPIA_VAZIA:
+        return []
+    variantes = [bruto]
+    digitos = nf_digitos(bruto)
+    if digitos and str(digitos).isdigit():
+        variantes.append(str(digitos))
+        sem_zeros = str(digitos).lstrip('0')
+        if sem_zeros:
+            variantes.append(sem_zeros)
+    return variantes
 
 
 @vendas_bp.route('/vendas')
@@ -1890,7 +1914,10 @@ def listar_vendas():
 
     _todos_caminhos_boleto = set()
     _todos_caminhos_nf = set()
+    _nfs_busca = set()
     for _pedido in pedidos_agrupados:
+        for _nf_bruto in _nf_busca_documento(_pedido.get('nf')):
+            _nfs_busca.add(_nf_bruto)
         for _v in _pedido.get('vendas', []):
             _cb = (_v.caminho_boleto or '').strip()
             _cn = (_v.caminho_nf or '').strip()
@@ -1898,21 +1925,31 @@ def listar_vendas():
                 _todos_caminhos_boleto.add(_cb)
             if _cn:
                 _todos_caminhos_nf.add(_cn)
+            for _nf_bruto in _nf_busca_documento(getattr(_v, 'nf', None)):
+                _nfs_busca.add(_nf_bruto)
 
     _todos_caminhos = _todos_caminhos_boleto | _todos_caminhos_nf
     _docs_por_caminho: dict = {}
-    # Valor do boleto por caminho, em dict simples (não no ORM). A listagem
-    # já carregou os Documento numa query só; o snapshot evita N+1 e sobrevive
-    # ao commit da herança de boleto, que expira as instâncias.
-    _valor_boleto_por_caminho: dict = {}
+    # Valor oficial (boleto ou DANFE) em dict simples. Uma consulta cruza
+    # caminho e numero_nf; o float sobrevive ao commit da herança de boleto,
+    # que expira as instâncias ORM.
+    _valor_por_caminho: dict = {}
+    _valor_boleto_por_nf: dict = {}
+    _valor_nf_por_nf: dict = {}
+    _condicoes_docs = []
     if _todos_caminhos:
         _lista_caminhos = list(_todos_caminhos)
-        _docs_pre = query_documentos_tenant().filter(
-            or_(
-                Documento.caminho_arquivo.in_(_lista_caminhos),
-                Documento.url_arquivo.in_(_lista_caminhos),
-            )
-        ).all()
+        _condicoes_docs.append(Documento.caminho_arquivo.in_(_lista_caminhos))
+        _condicoes_docs.append(Documento.url_arquivo.in_(_lista_caminhos))
+    if _nfs_busca:
+        _condicoes_docs.append(and_(
+            Documento.numero_nf.in_(list(_nfs_busca)),
+            Documento.valor.isnot(None),
+            Documento.valor > 0,
+        ))
+    if _condicoes_docs:
+        # query_documentos_tenant já restringe empresa_id == empresa atual.
+        _docs_pre = query_documentos_tenant().filter(or_(*_condicoes_docs)).all()
         for _d in _docs_pre:
             _ca = (_d.caminho_arquivo or '').strip()
             _ua = (_d.url_arquivo or '').strip()
@@ -1920,13 +1957,26 @@ def listar_vendas():
                 _docs_por_caminho[_ca] = _d
             if _ua:
                 _docs_por_caminho[_ua] = _d
-            _valor_vb = _valor_boleto_de_documento(_d)
-            if _valor_vb is None:
+            _valor_doc = _valor_positivo_documento(_d)
+            if _valor_doc is None:
                 continue
             if _ca:
-                _valor_boleto_por_caminho[_ca] = _valor_vb
+                _valor_por_caminho.setdefault(_ca, _valor_doc)
             if _ua:
-                _valor_boleto_por_caminho[_ua] = _valor_vb
+                _valor_por_caminho.setdefault(_ua, _valor_doc)
+            _nf_key_doc = _nf_chave_copia(getattr(_d, 'numero_nf', None))
+            if not _nf_key_doc:
+                continue
+            _fat_doc = normalizar_empresa_faturadora(identificar_faturadora_documento(
+                razao_social=getattr(_d, 'razao_social', None),
+                cnpj=getattr(_d, 'cnpj', None),
+                nome_arquivo=_ca or _ua or '',
+            ))
+            if not _fat_doc:
+                continue
+            _tipo_doc = str(getattr(_d, 'tipo', '') or '').strip().upper()
+            _mapa_nf = _valor_boleto_por_nf if _tipo_doc == 'BOLETO' else _valor_nf_por_nf
+            _mapa_nf.setdefault((_fat_doc, _nf_key_doc), _valor_doc)
 
     for pedido in pedidos_agrupados:
         cb, cn = None, None
@@ -2197,22 +2247,60 @@ def listar_vendas():
             if _dv_fonte and not _alvo.get('data_vencimento'):
                 _alvo['data_vencimento'] = _dv_fonte
 
-    # Valor real do boleto (Documento.valor) para o botão "Copiar NFs".
+    # Valor oficial do boleto ou da DANFE para o botão "Copiar NFs".
     # Atributo transiente: não é coluna e não entra no flush/commit.
-    # Roda depois da herança para a filial enxergar o mesmo caminho da matriz.
+    # Prioridade: caminho do boleto, caminho da NF, depois numero_nf + faturadora.
+    # Roda depois da herança para a filial enxergar o mesmo arquivo da matriz.
+    def _resolver_valor_documento(caminho_boleto, caminho_nf, nf, empresa):
+        """Retorna ``(valor, prioridade)``. Prioridade 1 é o boleto vinculado."""
+        _cb = (caminho_boleto or '').strip()
+        if _cb and _valor_por_caminho.get(_cb) is not None:
+            return _valor_por_caminho[_cb], 1
+        _cn = (caminho_nf or '').strip()
+        if _cn and _valor_por_caminho.get(_cn) is not None:
+            return _valor_por_caminho[_cn], 2
+        _nf_key = _nf_chave_copia(nf)
+        _fat = normalizar_empresa_faturadora(empresa)
+        if not _nf_key or not _fat:
+            return None, 9
+        _por_boleto = _valor_boleto_por_nf.get((_fat, _nf_key))
+        if _por_boleto is not None:
+            return _por_boleto, 3
+        _por_nota = _valor_nf_por_nf.get((_fat, _nf_key))
+        if _por_nota is not None:
+            return _por_nota, 4
+        return None, 9
+
     for _pedido_vb in pedidos_agrupados:
-        _valor_pedido_vb = None
+        _fat_ped = _pedido_vb.get('empresa_faturadora')
+        _nf_ped = _pedido_vb.get('nf')
+        _oficial_ped = None
+        _prio_ped = 9
         for _v_vb in _pedido_vb.get('vendas') or []:
-            _cb_vb = (getattr(_v_vb, 'caminho_boleto', None) or '').strip()
-            _valor_v = _valor_boleto_por_caminho.get(_cb_vb) if _cb_vb else None
-            _v_vb.valor_boleto_real = _valor_v
-            if _valor_pedido_vb is None and _valor_v is not None:
-                _valor_pedido_vb = _valor_v
-        if _valor_pedido_vb is None:
-            _cb_ped = (_pedido_vb.get('caminho_boleto') or '').strip()
-            if _cb_ped:
-                _valor_pedido_vb = _valor_boleto_por_caminho.get(_cb_ped)
-        _pedido_vb['valor_boleto_real'] = _valor_pedido_vb
+            _valor_v, _prio_v = _resolver_valor_documento(
+                getattr(_v_vb, 'caminho_boleto', None),
+                getattr(_v_vb, 'caminho_nf', None),
+                getattr(_v_vb, 'nf', None) or _nf_ped,
+                getattr(_v_vb, 'empresa_faturadora', None) or _fat_ped,
+            )
+            _v_vb.valor_documento_oficial = _valor_v
+            if _valor_v is not None and _prio_v < _prio_ped:
+                _oficial_ped = _valor_v
+                _prio_ped = _prio_v
+        _valor_cam, _prio_cam = _resolver_valor_documento(
+            _pedido_vb.get('caminho_boleto'),
+            _pedido_vb.get('caminho_nf'),
+            _nf_ped,
+            _fat_ped,
+        )
+        if _valor_cam is not None and _prio_cam < _prio_ped:
+            _oficial_ped = _valor_cam
+            _prio_ped = _prio_cam
+        if _oficial_ped is not None:
+            for _v_vb in _pedido_vb.get('vendas') or []:
+                if _v_vb.valor_documento_oficial is None:
+                    _v_vb.valor_documento_oficial = _oficial_ped
+        _pedido_vb['valor_documento_oficial'] = _oficial_ped
 
     # Auto-healing: persiste a herança de boleto nas transferências.
     # É o único write aceito nesta rota GET — acontece só quando detecta

@@ -9229,8 +9229,8 @@ document.addEventListener('click', function(ev) {
 
 // Copiar resumo dos pedidos da tabela: NF, cliente e valor, com soma.
 // Marcados: só os checkboxes. Sem marcação: pedidos visíveis (filtro de empresa incluso).
-// Transferência com boleto: mesma empresa + NF + caminho do boleto vira uma linha,
-// no valor do boleto (uma vez na soma) e no nome da matriz, sem sufixo de filial.
+// Mesma NF + empresa faturadora vira uma linha: valor do boleto ou da DANFE
+// (uma vez na soma) e nome da matriz. Sem documento, soma o valor dos pedidos.
 (function() {
     var btn = document.getElementById('btn-copiar-nfs');
     if (!btn) return;
@@ -9256,7 +9256,8 @@ document.addEventListener('click', function(ev) {
 
     function nfValida(texto) {
         var limpo = String(texto || '').replace(/\s+/g, '').trim();
-        if (!limpo || limpo === '-' || limpo.toUpperCase() === 'NONE' || limpo.toUpperCase() === 'N/A') {
+        var up = limpo.toUpperCase();
+        if (!limpo || up === '-' || up === 'NONE' || up === 'N/A' || up === 'NA' || up === 'S/N' || up === 'SN') {
             return '';
         }
         return limpo;
@@ -9285,7 +9286,7 @@ document.addEventListener('click', function(ev) {
     }
 
     function lerValor(tr, idxValor) {
-        var attr = tr.getAttribute('data-valor-linha');
+        var attr = tr.getAttribute('data-valor-pedido');
         if (attr == null || String(attr).trim() === '') {
             attr = tr.getAttribute('data-total');
         }
@@ -9365,30 +9366,65 @@ document.addEventListener('click', function(ev) {
         return removerSufixoFilial(ordenados[0]);
     }
 
-    function chaveTransferenciaBoleto(empresa, nf, caminho) {
-        var emp = String(empresa || '').replace(/\s+/g, ' ').trim().toUpperCase();
-        var nota = String(nf || '').replace(/\s+/g, '').trim();
-        var caminhoNorm = String(caminho || '').trim();
-        return emp + '_' + nota + '_' + (caminhoNorm || 'boleto');
+    function nfParaChave(nf) {
+        var digitos = String(nf || '').replace(/\D/g, '');
+        if (!digitos) return '';
+        var semZeros = digitos.replace(/^0+/, '');
+        return semZeros || '0';
     }
 
-    function consolidarTransferencias(pedidos) {
+    function chaveNfEmpresa(empresa, nf) {
+        var emp = String(empresa || '').replace(/\s+/g, ' ').trim().toUpperCase();
+        var nota = nfParaChave(nf);
+        if (!nota) return '';
+        return emp + '_' + nota;
+    }
+
+    function consolidarPorNf(pedidos) {
         var grupos = {};
         pedidos.forEach(function(pedido) {
-            if (!pedido.consolida || !pedido.chave) return;
+            if (!pedido.chave) return;
             if (!grupos[pedido.chave]) grupos[pedido.chave] = [];
             grupos[pedido.chave].push(pedido);
         });
-        Object.keys(grupos).forEach(function(chave) {
-            var grupo = grupos[chave];
-            var nome = escolherNomeMatriz(grupo.map(function(p) { return p.cliente; }));
-            var valor = Number(grupo[0].valor) || 0;
-            grupo.forEach(function(p) { p._omitir = true; });
-            grupo[0]._omitir = false;
-            grupo[0].cliente = nome || grupo[0].cliente;
-            grupo[0].valor = valor;
+        var emitido = {};
+        var saida = [];
+        pedidos.forEach(function(pedido) {
+            if (!pedido.chave) {
+                var valorAvulso = (pedido.valorDoc > 0) ? pedido.valorDoc : (Number(pedido.valorPedido) || 0);
+                saida.push({ nf: pedido.nf, cliente: pedido.cliente, valor: valorAvulso });
+                return;
+            }
+            if (emitido[pedido.chave]) return;
+            emitido[pedido.chave] = true;
+            var grupo = grupos[pedido.chave];
+            var temDocumento = grupo.some(function(item) { return item.valorDoc > 0; });
+            if (grupo.length < 2 && !temDocumento) {
+                saida.push({
+                    nf: pedido.nf,
+                    cliente: pedido.cliente,
+                    valor: Number(pedido.valorPedido) || 0
+                });
+                return;
+            }
+            var valorDoc = null;
+            grupo.forEach(function(item) {
+                if (valorDoc === null && item.valorDoc > 0) valorDoc = item.valorDoc;
+            });
+            var valor = valorDoc;
+            if (!(valor > 0)) {
+                valor = 0;
+                grupo.forEach(function(item) { valor += Number(item.valorPedido) || 0; });
+                valor = Math.round(valor * 100) / 100;
+            }
+            var nome = escolherNomeMatriz(grupo.map(function(item) { return item.cliente; }));
+            saida.push({
+                nf: grupo[0].nf,
+                cliente: nome || grupo[0].cliente,
+                valor: valor
+            });
         });
-        return pedidos.filter(function(p) { return !p._omitir; });
+        return saida;
     }
 
     function formatarBRL(valor) {
@@ -9421,28 +9457,24 @@ document.addEventListener('click', function(ev) {
             var idxNf = indiceColuna(tabela, 'NF');
             var idxValor = indiceColuna(tabela, 'VALOR TOTAL');
             var nf = lerNf(tr, idxNf);
-            if (!nf) return;
-
-            var isTransferencia = tr.getAttribute('data-is-transferencia') === '1';
-            var valorBoletoRaw = String(tr.getAttribute('data-valor-boleto') || '').trim();
-            var caminhoBoleto = String(tr.getAttribute('data-caminho-boleto') || '').trim();
             var empresa = String(
                 tr.getAttribute('data-empresa-faturadora') || tr.getAttribute('data-empresa') || ''
-            ).trim();
+            ).replace(/\s+/g, ' ').trim().toUpperCase();
             var cliente = String(tr.getAttribute('data-cliente-nome') || '').replace(/\s+/g, ' ').trim();
             if (!cliente) cliente = lerCliente(tr);
-            var valorBoleto = parseValorAttr(valorBoletoRaw);
-            var consolida = isTransferencia && valorBoletoRaw !== '' && valorBoleto !== null && valorBoleto > 0;
+            var valorDoc = parseValorAttr(tr.getAttribute('data-valor-documento'));
+            var valorPedido = lerValor(tr, idxValor);
+            if (!nf && !cliente && !(valorPedido > 0) && !(valorDoc > 0)) return;
 
             pedidos.push({
                 nf: nf,
                 cliente: cliente,
-                valor: consolida ? valorBoleto : lerValor(tr, idxValor),
-                consolida: consolida,
-                chave: consolida ? chaveTransferenciaBoleto(empresa, nf, caminhoBoleto) : ''
+                valorDoc: (valorDoc !== null && valorDoc > 0) ? valorDoc : null,
+                valorPedido: valorPedido,
+                chave: chaveNfEmpresa(empresa, nf)
             });
         });
-        return consolidarTransferencias(pedidos);
+        return consolidarPorNf(pedidos);
     }
 
     function montarTexto(pedidos) {
@@ -9451,7 +9483,11 @@ document.addEventListener('click', function(ev) {
         pedidos.forEach(function(pedido) {
             var valor = Number(pedido.valor) || 0;
             soma += valor;
-            linhas.push(pedido.nf + ' ' + pedido.cliente + ' ' + formatarBRL(valor));
+            var pedacos = [];
+            if (pedido.nf) pedacos.push(pedido.nf);
+            if (pedido.cliente) pedacos.push(pedido.cliente);
+            pedacos.push(formatarBRL(valor));
+            linhas.push(pedacos.join(' '));
         });
         soma = Math.round(soma * 100) / 100;
         return linhas.join('\n') + '\n\nSoma total:\n' + formatarBRL(soma);
@@ -9482,6 +9518,9 @@ document.addEventListener('click', function(ev) {
             btn.className = 'px-3 py-1.5 rounded-md text-sm font-semibold bg-emerald-600 text-white transition-colors inline-flex items-center gap-1.5';
             clearTimeout(feedbackTimer);
             feedbackTimer = setTimeout(restaurarBotao, 2000);
+            if (typeof showToast === 'function') {
+                showToast('NFs copiadas!', 'success');
+            }
         };
 
         if (navigator.clipboard && navigator.clipboard.writeText) {
