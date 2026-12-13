@@ -45,17 +45,97 @@ def _ler_campo(origem, nome):
     return getattr(origem, nome, None)
 
 
+def _tipo_operacao(linha) -> str:
+    return str(_ler_campo(linha, 'tipo_operacao') or 'VENDA').strip().upper()
+
+
 def linha_e_perda(linha) -> bool:
-    """Linha de quebra: ``tipo_operacao`` ou ``situacao`` igual a PERDA.
+    """Linha de quebra: ``tipo_operacao == 'PERDA'``.
 
     A forma de pagamento e o vencimento dessa linha não representam a
-    cobrança do pedido. Pedido misto (perda + venda) continua cobrável.
+    cobrança. Pedido misto (perda + venda) continua cobrável: só é perda
+    se não restar nenhuma linha de venda.
     """
     if linha is None:
         return False
-    tipo = str(_ler_campo(linha, 'tipo_operacao') or 'VENDA').strip().upper()
-    situacao = str(_ler_campo(linha, 'situacao') or '').strip().upper()
-    return tipo == 'PERDA' or situacao == 'PERDA'
+    return _tipo_operacao(linha) == 'PERDA'
+
+
+def separar_linhas_pedido(itens):
+    """Separa ``ativas`` (venda) de ``perdas``.
+
+    ``ativas`` = tipo diferente de PERDA. ``perdas`` = tipo PERDA.
+    Situação vazia da quebra não reclassifica a venda irmã.
+    """
+    ativas = []
+    perdas = []
+    for linha in itens or []:
+        if linha_e_perda(linha):
+            perdas.append(linha)
+        else:
+            ativas.append(linha)
+    return ativas, perdas
+
+
+def _numero(valor) -> float:
+    try:
+        return float(valor or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _total_linha(linha) -> float:
+    """Face da linha. Perda vale zero; objeto com ``calcular_total`` usa o método."""
+    if linha_e_perda(linha):
+        return 0.0
+    calc = getattr(linha, 'calcular_total', None)
+    if callable(calc):
+        return _numero(calc())
+    return _numero(_ler_campo(linha, 'preco_venda')) * _numero(_ler_campo(linha, 'quantidade_venda'))
+
+
+def classificar_financeiro_pedido(linhas, caminho_boleto=None):
+    """Situação, forma, vencimento e saldo só das linhas de venda.
+
+    O pedido é ``PERDA`` apenas quando não há linha ativa (nada a receber).
+    ``total_lucro`` fica de fora: o prejuízo da quebra continua somado
+    à parte, com todas as linhas.
+    """
+    ativas, perdas = separar_linhas_pedido(linhas)
+    base = {
+        'tem_item_perda': bool(perdas),
+        'tem_item_venda': bool(ativas),
+    }
+    if not ativas:
+        base.update(
+            situacao='PERDA',
+            forma_pagamento=None,
+            data_vencimento=None,
+            total_valor=0.0,
+            total_valor_pago=0.0,
+            total_saldo_devedor=0.0,
+        )
+        return base
+
+    total_valor = sum(_total_linha(v) for v in ativas)
+    total_pago = sum(_numero(_ler_campo(v, 'valor_pago')) for v in ativas)
+    situacoes = [str(_ler_campo(v, 'situacao') or '').strip().upper() for v in ativas]
+    todas_pagas = bool(situacoes) and all(s == 'PAGO' for s in situacoes)
+    if todas_pagas or (total_valor > 0 and total_pago >= total_valor - 0.01):
+        situacao = 'PAGO'
+    elif total_pago > 0.01:
+        situacao = 'PARCIAL'
+    else:
+        situacao = 'PENDENTE'
+    base.update(
+        situacao=situacao,
+        forma_pagamento=consolidar_forma_pagamento(ativas, caminho_boleto),
+        data_vencimento=vencimento_linhas_venda(ativas),
+        total_valor=total_valor,
+        total_valor_pago=total_pago,
+        total_saldo_devedor=max(total_valor - total_pago, 0.0),
+    )
+    return base
 
 
 def consolidar_forma_pagamento(linhas, caminho_boleto=None):

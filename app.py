@@ -5254,10 +5254,9 @@ def _contar_cobrancas_pendentes_visiveis(empresa_id=None, ano=None, quando='venc
         _ano_ini, _ano_fim = filtro_ano_data_venda(ano_ativo, Venda.data_venda)
 
         tipo_op_norm = func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA'))
-        sit_norm = func.upper(func.coalesce(Venda.situacao, ''))
-        # Mesma regra de ``linha_e_perda``: tipo ou situação PERDA não
-        # define vencimento, forma nem saldo do pedido misto.
-        eh_perda = or_(tipo_op_norm == 'PERDA', sit_norm == 'PERDA')
+        # Mesma regra de ``linha_e_perda``: só ``tipo_operacao == PERDA``
+        # fica fora. A venda irmã (PENDENTE, boleto) continua na contagem.
+        eh_perda = tipo_op_norm == 'PERDA'
 
         # Mesma regra de "consumidor final" usada no agrupamento de pedidos
         # da listagem: CNPJ nulo/vazio/"0"/"00000000000000".
@@ -5287,9 +5286,8 @@ def _contar_cobrancas_pendentes_visiveis(empresa_id=None, ano=None, quando='venc
         )
 
         # Agregação 100% no banco: uma linha por pedido (grupo), não por venda.
-        # Vencimento e caminho ignoram linha de PERDA. A data da quebra,
-        # quando era a única preenchida, impedia o fallback do boleto e
-        # a contagem divergia da tabela.
+        # Vencimento e caminho ignoram linha de PERDA (tipo_operacao).
+        # A data da quebra não pode esconder o vencimento da venda.
         dv_venda = case((eh_perda, None), else_=Venda.data_vencimento)
         caminho_venda = case(
             (

@@ -61,6 +61,10 @@ from services.fornecedor_pedido import (
     faturadora_eh_pedido,
     nomes_fornecedores_pedido,
 )
+from services.vencimento_boleto import (
+    consolidar_forma_pagamento,
+    vencimento_linhas_venda,
+)
 from services.csv_utils import (
     _msg_linha, _strip_quotes,
     _parse_clientes_raw_tsv, _sanitizar_cnpj_importacao,
@@ -699,15 +703,31 @@ def detalhes_cliente_ano(cliente_id):
             pedido['linhas_financeiras'] > 0
             and pedido['linhas_pedido'] == pedido['linhas_financeiras']
         )
-        # Situação consolidada (mesma regra da listagem de Vendas).
-        if (pedido.get('tipo_operacao') or '').upper() == 'PERDA' and total_v <= 0:
+        # A listagem ordena por id desc: a PERDA chega primeiro e não
+        # pode carimbar o pedido inteiro. Forma, vencimento e situação
+        # saem só das linhas de venda.
+        linhas_fin = pedido.get('_linhas_fin') or []
+        if not linhas_fin:
+            tipo_op = 'PERDA'
             situacao_pedido = 'PERDA'
-        elif _pedido_financeiro_quitado(pedido.get('_linhas_fin') or []):
-            situacao_pedido = 'PAGO'
-        elif total_p > 0.01:
-            situacao_pedido = 'PARCIAL'
+            forma_pedido = ''
+            vencimento_pedido = None
+            total_pago_fin = 0.0
         else:
-            situacao_pedido = 'PENDENTE'
+            tipo_op = 'VENDA'
+            forma_pedido = consolidar_forma_pagamento(linhas_fin) or ''
+            dv_fin = vencimento_linhas_venda(linhas_fin)
+            vencimento_pedido = dv_fin.strftime('%d/%m/%Y') if dv_fin else None
+            total_pago_fin = float(sum(
+                (_D(str(v.valor_pago or 0)) for v in linhas_fin),
+                _D('0'),
+            ))
+            if _pedido_financeiro_quitado(linhas_fin):
+                situacao_pedido = 'PAGO'
+            elif total_pago_fin > 0.01:
+                situacao_pedido = 'PARCIAL'
+            else:
+                situacao_pedido = 'PENDENTE'
 
         if recebimento_direto or situacao_pedido == 'PAGO':
             saldo = 0.0
@@ -721,9 +741,9 @@ def detalhes_cliente_ano(cliente_id):
             'nf': pedido['nf'],
             'empresa_faturadora': pedido['empresa_faturadora'],
             'situacao': situacao_pedido,
-            'forma_pagamento': pedido['forma_pagamento'],
-            'data_vencimento': pedido['data_vencimento'],
-            'tipo_operacao': pedido['tipo_operacao'],
+            'forma_pagamento': forma_pedido,
+            'data_vencimento': vencimento_pedido,
+            'tipo_operacao': tipo_op,
             'itens': pedido['itens'],
             'total_valor': total_v,
             'total_pago': total_p,

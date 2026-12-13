@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from services.vencimento_boleto import (
     chave_forma_vencida,
+    classificar_financeiro_pedido,
     consolidar_forma_pagamento,
     linha_e_perda,
     montar_blocos_vencidos,
@@ -148,7 +149,7 @@ def test_pedido_misto_ignora_perda_na_forma_e_no_vencimento():
 
 def test_so_perda_nao_entra_e_boleto_inferido_pelo_arquivo():
     perda = {
-        'tipo_operacao': 'VENDA',
+        'tipo_operacao': 'PERDA',
         'situacao': 'PERDA',
         'forma_pagamento': '',
         'data_vencimento': date(2026, 12, 1),
@@ -168,8 +169,47 @@ def test_so_perda_nao_entra_e_boleto_inferido_pelo_arquivo():
         'forma_pagamento': None,
         'caminho_boleto': 'boletos/7775.pdf',
         'data_vencimento': date(2026, 12, 10),
+        'preco_venda': 190,
+        'quantidade_venda': 20,
+        'valor_pago': 0,
     }
     assert consolidar_forma_pagamento([perda, sem_forma]) == 'BOLETO'
+
+
+def test_pedido_67_jns_misto_entra_vencido_com_saldo_da_venda():
+    """NF 7775: 5 cx de perda não zeram as 20 cx pendentes de R$ 3.800."""
+    perda = {
+        'tipo_operacao': 'PERDA',
+        'situacao': 'PERDA',
+        'forma_pagamento': None,
+        'preco_venda': 0,
+        'quantidade_venda': 5,
+        'valor_pago': 0,
+        'data_vencimento': None,
+    }
+    venda = {
+        'tipo_operacao': 'VENDA',
+        'situacao': 'PENDENTE',
+        'forma_pagamento': 'BOLETO',
+        'preco_venda': 190,
+        'quantidade_venda': 20,
+        'valor_pago': 0,
+        'data_vencimento': date(2026, 12, 10),
+    }
+    clas = classificar_financeiro_pedido([perda, venda])
+    assert clas['situacao'] == 'PENDENTE'
+    assert clas['forma_pagamento'] == 'BOLETO'
+    assert clas['data_vencimento'] == date(2026, 12, 10)
+    assert clas['total_valor'] == 3800
+    assert clas['total_saldo_devedor'] == 3800
+    assert clas['tem_item_venda'] is True
+    assert pedido_esta_vencido(clas, date(2026, 12, 13)) is True
+    assert chave_forma_vencida(clas['forma_pagamento']) == 'BOLETO'
+
+    so_perda = classificar_financeiro_pedido([perda])
+    assert so_perda['situacao'] == 'PERDA'
+    assert so_perda['total_saldo_devedor'] == 0
+    assert pedido_esta_vencido(so_perda, date(2026, 12, 13)) is False
 
 
 def test_blocos_respeitam_ordem_e_pulam_vazios():

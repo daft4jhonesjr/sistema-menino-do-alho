@@ -158,9 +158,7 @@
     </td>
     <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100">{{ pedido.empresa_faturadora }}</td>
     <td class="px-6 py-4 whitespace-nowrap text-center">
-        {% set pedido_tem_perda = pedido.vendas|selectattr('tipo_operacao', 'equalto', 'PERDA')|list|length > 0 %}
-        {% set pedido_total_valor = pedido.total_valor or 0 %}
-        {% set pedido_eh_perda = pedido_tem_perda and pedido_total_valor <= 0 %}
+        {% set pedido_eh_perda = (pedido.situacao or '')|trim|upper == 'PERDA' %}
         {% if pedido_eh_perda %}
         <span class="inline-block px-3 py-1 text-xs font-semibold rounded-full bg-red-100 dark:bg-red-900/50 text-red-800 dark:text-red-300 uppercase">📉 PERDA</span>
         {% elif pedido.situacao == 'PENDENTE' and pedido.eh_fornecedor_pedido %}
