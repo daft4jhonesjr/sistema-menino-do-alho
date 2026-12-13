@@ -13,6 +13,7 @@
 <div class="bg-white rounded-lg shadow-md p-4 sm:p-6 max-w-3xl overflow-hidden">
     <form method="POST" action="{% if venda %}{{ url_for('vendas.editar_venda', id=venda.id) }}{% else %}{{ url_for('vendas.nova_venda') }}{% endif %}" onsubmit="return loadingBotao(this)">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+        <input type="hidden" name="tipo_operacao" id="tipo_operacao_form" value="{{ (venda.tipo_operacao if venda and venda.tipo_operacao else 'VENDA') }}"/>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div class="mb-4">
                 <label for="cliente_id" class="block text-sm font-medium text-gray-700 mb-2">
@@ -116,10 +117,14 @@
                 </label>
                 <select id="situacao" name="situacao" required
                         class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-verde-floresta focus:border-transparent">
-                    <option value="PENDENTE" {% if venda and venda.situacao == 'PENDENTE' %}selected{% endif %}>⏳ Pendente</option>
+                    <option value="PENDENTE" {% if venda and venda.situacao == 'PENDENTE' and (venda.tipo_operacao or 'VENDA') != 'PERDA' %}selected{% endif %}>⏳ Pendente</option>
                     <option value="PAGO" {% if venda and venda.situacao == 'PAGO' %}selected{% endif %}>✅ Pago</option>
+                    <option value="PERDA" {% if venda and ((venda.situacao or '')|upper == 'PERDA' or (venda.tipo_operacao or '')|upper == 'PERDA') %}selected{% endif %}>🚨 Perda</option>
                 </select>
             </div>
+            <p id="aviso-perda-form" class="hidden md:col-span-2 text-xs leading-relaxed text-amber-700">
+                Itens marcados como Perda têm valor de venda zerado e contabilizam apenas o custo como prejuízo.
+            </p>
 
             <div class="mb-4">
                 <label for="prazo_dias" class="block text-sm font-medium text-gray-700 mb-2">
@@ -164,6 +169,50 @@ document.addEventListener('DOMContentLoaded', function() {
     const quantidadeInput = document.getElementById('quantidade_venda');
     const precoInput = document.getElementById('preco_venda');
     const estoqueInfo = document.getElementById('estoque-info');
+    const situacaoSelect = document.getElementById('situacao');
+    const prazoInput = document.getElementById('prazo_dias');
+    const tipoOperacaoInput = document.getElementById('tipo_operacao_form');
+    const avisoPerda = document.getElementById('aviso-perda-form');
+
+    var stashPrecoPerda = null;
+    var stashPrazoPerda = null;
+
+    function sincronizarPerdaFormulario() {
+        var ehPerda = !!(situacaoSelect && situacaoSelect.value === 'PERDA');
+        if (tipoOperacaoInput) tipoOperacaoInput.value = ehPerda ? 'PERDA' : 'VENDA';
+        [precoInput, prazoInput].forEach(function(el) {
+            if (!el) return;
+            el.disabled = ehPerda;
+            el.classList.toggle('opacity-50', ehPerda);
+            el.classList.toggle('cursor-not-allowed', ehPerda);
+        });
+        if (ehPerda) {
+            if (stashPrecoPerda === null) {
+                stashPrecoPerda = precoInput ? precoInput.value : '';
+                stashPrazoPerda = prazoInput ? prazoInput.value : '';
+            }
+            if (precoInput) precoInput.value = '0.00';
+            if (prazoInput) prazoInput.value = '';
+        } else if (stashPrecoPerda !== null) {
+            if (precoInput) precoInput.value = stashPrecoPerda;
+            if (prazoInput) prazoInput.value = stashPrazoPerda || '';
+            stashPrecoPerda = null;
+            stashPrazoPerda = null;
+        }
+        if (avisoPerda) avisoPerda.classList.toggle('hidden', !ehPerda);
+    }
+
+    if (situacaoSelect) {
+        situacaoSelect.addEventListener('change', sincronizarPerdaFormulario);
+        sincronizarPerdaFormulario();
+    }
+    var formPagina = document.querySelector('form');
+    if (formPagina) {
+        formPagina.addEventListener('submit', function() {
+            if (precoInput) precoInput.disabled = false;
+            if (prazoInput) prazoInput.disabled = false;
+        });
+    }
     
     function atualizarCampoClienteAvulso() {
         if (!clienteSelect || !containerAvulso) return;

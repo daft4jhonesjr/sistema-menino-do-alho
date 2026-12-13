@@ -1769,6 +1769,7 @@
                             <option value="PENDENTE">⏳ Pendente</option>
                             <option value="PARCIAL">🔄 Parcial</option>
                             <option value="PAGO">✅ Pago</option>
+                            <option value="PERDA">🚨 Perda</option>
                         </select>
                     </div>
                     <div class="mb-4">
@@ -1786,6 +1787,9 @@
                         <label for="edit_prazo_dias" class="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-2">Prazo (Dias)</label>
                         <input type="number" id="edit_prazo_dias" name="prazo_dias" min="0" max="3650" step="1" inputmode="numeric" placeholder="Ex: 30" value="" class="w-full px-4 py-2.5 border border-gray-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100">
                     </div>
+                    <p id="edit-aviso-perda" class="hidden md:col-span-2 text-xs leading-relaxed text-amber-700 dark:text-amber-300/90">
+                        Itens marcados como Perda têm valor de venda zerado e contabilizam apenas o custo como prejuízo.
+                    </p>
                 </div>
                 <div class="grid grid-cols-2 gap-3 w-full mt-6 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
                     <button type="button" onclick="fecharModalEdicaoVenda()" class="modal-editar-venda-fechar w-full block bg-gray-200 dark:bg-slate-800 text-gray-700 dark:text-slate-200 border border-transparent dark:border-slate-700 px-4 py-2.5 rounded-xl hover:bg-gray-300 dark:hover:bg-slate-700 transition flex items-center justify-center font-medium">
@@ -2594,6 +2598,83 @@ function loadingBotaoEditarVenda(formElement) {
         fecharModalEdicaoVenda();
     }
 
+    function setCampoFinanceiroEdicao(el, bloqueado) {
+        if (!el) return;
+        el.disabled = !!bloqueado;
+        el.classList.toggle('opacity-50', !!bloqueado);
+        el.classList.toggle('cursor-not-allowed', !!bloqueado);
+    }
+
+    function zeroMoedaEdicao() {
+        if (typeof formatarMoedaParaExibir === 'function') return formatarMoedaParaExibir(0);
+        return '0,00';
+    }
+
+    function liberarCamposFinanceirosEdicao() {
+        ['edit_preco_venda', 'edit_forma_pagamento', 'edit_prazo_dias', 'edit_lucro_percentual'].forEach(function(id) {
+            var el = document.getElementById(id);
+            if (el) el.disabled = false;
+        });
+    }
+
+    // PERDA zera e esmaece o financeiro. Cliente, produto, quantidade e data seguem editáveis.
+    function aplicarSituacaoPerdaEdicao(ehPerda, opts) {
+        opts = opts || {};
+        var formPerda = document.getElementById('form-editar-venda');
+        var preco = document.getElementById('edit_preco_venda');
+        var forma = document.getElementById('edit_forma_pagamento');
+        var prazo = document.getElementById('edit_prazo_dias');
+        var lucro = document.getElementById('edit_lucro_percentual');
+        var tipo = document.getElementById('edit_tipo_operacao');
+        var aviso = document.getElementById('edit-aviso-perda');
+
+        if (tipo) tipo.value = ehPerda ? 'PERDA' : 'VENDA';
+
+        if (ehPerda) {
+            if (formPerda && formPerda.getAttribute('data-fin-stash') !== '1') {
+                formPerda.setAttribute('data-fin-stash', '1');
+                formPerda.setAttribute('data-stash-preco', preco ? preco.value : '');
+                formPerda.setAttribute('data-stash-forma', forma ? forma.value : '');
+                formPerda.setAttribute('data-stash-prazo', prazo ? prazo.value : '');
+                formPerda.setAttribute('data-stash-lucro', lucro ? lucro.value : '');
+            }
+            if (preco) {
+                preco.value = zeroMoedaEdicao();
+                preco.removeAttribute('required');
+            }
+            if (forma) {
+                forma.value = '';
+                forma.removeAttribute('required');
+            }
+            if (prazo) prazo.value = '';
+            if (lucro) lucro.value = '0';
+            setCampoFinanceiroEdicao(preco, true);
+            setCampoFinanceiroEdicao(forma, true);
+            setCampoFinanceiroEdicao(prazo, true);
+            setCampoFinanceiroEdicao(lucro, true);
+            if (aviso) aviso.classList.remove('hidden');
+        } else {
+            var restaurar = opts.restaurar !== false && formPerda && formPerda.getAttribute('data-fin-stash') === '1';
+            if (preco) preco.setAttribute('required', 'required');
+            setCampoFinanceiroEdicao(preco, false);
+            setCampoFinanceiroEdicao(forma, false);
+            setCampoFinanceiroEdicao(prazo, false);
+            setCampoFinanceiroEdicao(lucro, false);
+            if (restaurar) {
+                if (preco) preco.value = formPerda.getAttribute('data-stash-preco') || '';
+                if (forma) forma.value = formPerda.getAttribute('data-stash-forma') || '';
+                if (prazo) prazo.value = formPerda.getAttribute('data-stash-prazo') || '';
+                if (lucro) lucro.value = formPerda.getAttribute('data-stash-lucro') || '';
+                formPerda.removeAttribute('data-fin-stash');
+            }
+            if (aviso) aviso.classList.add('hidden');
+        }
+
+        ['edit_cliente_id', 'edit_produto_id', 'edit_quantidade_venda', 'edit_data_venda'].forEach(function(id) {
+            setCampoFinanceiroEdicao(document.getElementById(id), false);
+        });
+    }
+
     function abrirModalEditarVenda(btn) {
         try {
             if (!btn) throw new Error('Botão de edição inválido.');
@@ -2673,40 +2754,23 @@ function loadingBotaoEditarVenda(formElement) {
             if (elNf) elNf.value = nf;
             if (elData) elData.value = data;
             if (elEmpresa) elEmpresa.value = empresa;
-            if (elSituacao) elSituacao.value = situacao;
 
             var inputLucroPerc = document.getElementById('edit_lucro_percentual');
             if (inputLucroPerc) {
                 inputLucroPerc.value = (lucroPerc && lucroPerc !== 'None') ? lucroPerc : '';
             }
-            var editTipoOp = document.getElementById('edit_tipo_operacao');
-            if (editTipoOp) editTipoOp.value = tipoOperacao;
-
             var editFormaPag = document.getElementById('edit_forma_pagamento');
-            if (editFormaPag) {
-                if (tipoOperacao === 'PERDA') {
-                    editFormaPag.value = '';
-                    editFormaPag.disabled = true;
-                    editFormaPag.removeAttribute('required');
-                    editFormaPag.classList.add('opacity-50', 'cursor-not-allowed');
-                } else {
-                    editFormaPag.value = formaPagamento;
-                    editFormaPag.disabled = false;
-                    editFormaPag.classList.remove('opacity-50', 'cursor-not-allowed');
-                }
-            }
+            if (editFormaPag) editFormaPag.value = formaPagamento;
             var editPrazo = document.getElementById('edit_prazo_dias');
-            if (editPrazo) {
-                if (tipoOperacao === 'PERDA') {
-                    editPrazo.value = '';
-                    editPrazo.disabled = true;
-                    editPrazo.classList.add('opacity-50', 'cursor-not-allowed');
-                } else {
-                    editPrazo.value = prazoDias;
-                    editPrazo.disabled = false;
-                    editPrazo.classList.remove('opacity-50', 'cursor-not-allowed');
-                }
+            if (editPrazo) editPrazo.value = prazoDias;
+
+            form.removeAttribute('data-fin-stash');
+            var ehPerdaAbertura = tipoOperacao === 'PERDA' || situacao.toUpperCase() === 'PERDA';
+            if (elSituacao) {
+                elSituacao.value = ehPerdaAbertura ? 'PERDA' : situacao;
+                if (!ehPerdaAbertura && elSituacao.value !== situacao) elSituacao.value = 'PENDENTE';
             }
+            aplicarSituacaoPerdaEdicao(ehPerdaAbertura, { restaurar: false });
 
             // Só remove hidden depois do formulário populado
             wrap.classList.remove('hidden');
@@ -2866,6 +2930,13 @@ function loadingBotaoEditarVenda(formElement) {
     window._salvarEstadoListagemPedidos = _salvarEstadoListagemPedidos;
 
     var form = document.getElementById('form-editar-venda');
+    var editSituacao = document.getElementById('edit_situacao');
+    if (editSituacao && !editSituacao.getAttribute('data-perda-bind')) {
+        editSituacao.setAttribute('data-perda-bind', '1');
+        editSituacao.addEventListener('change', function() {
+            aplicarSituacaoPerdaEdicao(String(this.value || '').toUpperCase() === 'PERDA');
+        });
+    }
     if (form) {
         form.addEventListener('submit', function(e) {
             if (form.getAttribute('data-submitting') === '1') {
@@ -2879,6 +2950,7 @@ function loadingBotaoEditarVenda(formElement) {
                 if (typeof fecharModalEdicaoVenda === 'function') {
                     fecharModalEdicaoVenda();
                 }
+                liberarCamposFinanceirosEdicao();
                 loadingBotaoEditarVenda(form);
                 _salvarEstadoEdicao(form);
                 form.setAttribute('data-submitting', '1');
@@ -2906,6 +2978,7 @@ function loadingBotaoEditarVenda(formElement) {
                 if (typeof fecharModalEdicaoVenda === 'function') {
                     fecharModalEdicaoVenda();
                 }
+                liberarCamposFinanceirosEdicao();
                 loadingBotaoEditarVenda(form);
                 _salvarEstadoEdicao(form);
                 form.setAttribute('data-submitting', '1');

@@ -88,6 +88,13 @@ from services.config_helpers import (
 from services.query_utils import filtro_ano_data_venda
 from services.files_utils import _deletar_cloudinary_seguro
 from services.pendencia_documental import texto_pendencia_documental
+from services.perda_edicao import (
+    _abater_excedente_grupo,
+    _ajustar_lancamentos_perda,
+    _aplicar_regra_perda,
+    _decimal_moeda,
+    _edicao_marca_perda,
+)
 from services.vencimento_boleto import (
     classificar_financeiro_pedido,
     linha_e_perda,
@@ -4097,6 +4104,95 @@ def venda_adicionar_item():
     return redirect(url_for('vendas.listar_vendas'))
 
 
+def _limpar_caixa_da_linha_perda(venda, face_anterior, irmas):
+    """Tira do caixa a entrada (e o repasse pareado) da linha convertida em PERDA.
+
+    Não devolve estoque. Lançamento exclusivo desta linha é removido.
+    Lançamento do pedido, maior que a face, só perde o valor desta linha
+    para o saldo das irmãs de VENDA não virar fantasma nem sumir.
+    """
+    outras = [
+        item for item in (irmas or [])
+        if getattr(item, 'id', None) != getattr(venda, 'id', None) and not linha_e_perda(item)
+    ]
+    diretos = query_tenant(LancamentoCaixa).filter(
+        or_(
+            LancamentoCaixa.venda_id == venda.id,
+            LancamentoCaixa.descricao.like(f"Venda #{venda.id} -%"),
+        )
+    ).all()
+    if diretos:
+        apagar = _ajustar_lancamentos_perda(
+            diretos,
+            face_anterior,
+            bool(outras),
+            venda.id,
+            outras[0].id if outras else None,
+        )
+        for lanc in apagar:
+            db.session.delete(lanc)
+        return
+
+    face = _decimal_moeda(face_anterior)
+    if face <= 0 or not outras:
+        return
+    ids = [item.id for item in outras if getattr(item, 'id', None) is not None]
+    if not ids:
+        return
+    filtros = [LancamentoCaixa.descricao.like(f"Venda #{vid} -%") for vid in ids]
+    filtros.append(LancamentoCaixa.venda_id.in_(ids))
+    grupo = query_tenant(LancamentoCaixa).filter(or_(*filtros)).all()
+    _abater_excedente_grupo(grupo, face)
+
+
+def _garantir_lancamento_caixa_da_linha(venda, forma_pagamento=None):
+    """Cria a entrada (e o repasse de boleto) só desta linha, se ainda não houver."""
+    total = _decimal_moeda(venda.calcular_total() or 0)
+    if total <= Decimal('0.00'):
+        return
+    ja_existe = query_tenant(LancamentoCaixa).filter(
+        LancamentoCaixa.tipo == 'ENTRADA',
+        or_(
+            LancamentoCaixa.venda_id == venda.id,
+            LancamentoCaixa.descricao.like(f"Venda #{venda.id} -%"),
+        ),
+    ).first()
+    if ja_existe:
+        return
+    cliente = query_tenant(Cliente).filter_by(id=venda.cliente_id).first()
+    nome_cliente = cliente.nome_cliente if cliente else 'Cliente Avulso'
+    forma = forma_pagamento or venda.forma_pagamento or 'Dinheiro'
+    forma_upper = str(forma or '').upper()
+    data_venc = getattr(venda, 'data_vencimento', None)
+    data_lanc = data_venc if ('BOLETO' in forma_upper and data_venc) else date.today()
+    descricao = f"Venda #{venda.id} - {nome_cliente}"
+    eid = empresa_id_atual() or getattr(venda, 'empresa_id', None)
+    uid = getattr(current_user, 'id', None)
+    db.session.add(LancamentoCaixa(
+        data=data_lanc,
+        descricao=descricao,
+        tipo='ENTRADA',
+        categoria='Entrada Cliente',
+        forma_pagamento=forma,
+        valor=total,
+        usuario_id=uid,
+        empresa_id=eid,
+        venda_id=venda.id,
+    ))
+    if 'boleto' in str(forma or '').lower():
+        db.session.add(LancamentoCaixa(
+            data=data_lanc,
+            descricao=f"{descricao} (Repasse Fornecedor)",
+            tipo='SAIDA',
+            categoria='Saída Fornecedor',
+            forma_pagamento=forma,
+            valor=total,
+            usuario_id=uid,
+            empresa_id=eid,
+            venda_id=venda.id,
+        ))
+
+
 def _json_erro_troca(mensagem, status=400):
     return jsonify(success=False, error=mensagem, ok=False, mensagem=mensagem), status
 
@@ -4385,6 +4481,9 @@ def editar_venda(id):
             )
 
             if not era_pedido:
+                # PERDA não estorna a baixa: a mercadoria saiu do galpão.
+                # Só entra a diferença de quantidade (ou a troca de lote).
+                # Quantidade igual e mesmo produto deixam o estoque quieto.
                 if mesmo_produto:
                     estoque_disponivel = produto.estoque_atual + quantidade_original
                 else:
@@ -4412,10 +4511,24 @@ def editar_venda(id):
                 flash(err_empresa_edit, 'error')
                 return redirect(url_for('vendas.listar_vendas'))
             situacao_nova = _clean_nullable_text(request.form.get('situacao')) or (venda.situacao or 'PENDENTE')
+            situacao_informada = str(situacao_nova or '').strip().upper()
+            if situacao_informada == 'CONCLUÍDO':
+                situacao_informada = 'PAGO'
+            tipo_informado = (_clean_nullable_text(request.form.get('tipo_operacao')) or '').strip().upper()
+            era_perda = linha_e_perda(venda)
+            eh_perda = _edicao_marca_perda(situacao_informada, tipo_informado or venda.tipo_operacao)
+            # Face anterior entra no abatimento do caixa. Captura antes de zerar o preço.
+            face_antes = (
+                Decimal(str(venda.preco_venda or 0)) * Decimal(str(quantidade_original or 0))
+            ).quantize(Decimal('0.01'))
             fp = _clean_nullable_text(request.form.get('forma_pagamento'))
             forma_pagamento_nova = fp
             prazo_enviado = 'prazo_dias' in request.form
             prazo_novo = _parse_prazo_dias(request.form.get('prazo_dias')) if prazo_enviado else None
+            if not eh_perda and not forma_pagamento_nova:
+                db.session.rollback()
+                flash('Selecione a forma de pagamento.', 'error')
+                return redirect(request.referrer or url_for('vendas.listar_vendas'))
             data_venda_nova = None
             if data_venda_raw:
                 try:
@@ -4431,12 +4544,18 @@ def editar_venda(id):
                 if data_venda_nova:
                     v_pedido.data_venda = data_venda_nova
                 v_pedido.empresa_faturadora = empresa_nova
-                if str(getattr(v_pedido, 'tipo_operacao', 'VENDA') or 'VENDA').upper() == 'PERDA':
-                    v_pedido.situacao = 'PERDA'
-                    v_pedido.forma_pagamento = None
-                    registrar_prazo_comercial(v_pedido, None)
-                else:
-                    v_pedido.situacao = situacao_nova
+
+            # Conversão ou reversão vale só para a linha deste formulário.
+            # Irmãs de um pedido misto permanecem VENDA ou PERDA como estavam.
+            propagar_financeiro = (not eh_perda) and (not era_perda)
+            if propagar_financeiro:
+                for v_pedido in vendas_do_pedido_alvo:
+                    if linha_e_perda(v_pedido):
+                        v_pedido.situacao = 'PERDA'
+                        v_pedido.forma_pagamento = None
+                        registrar_prazo_comercial(v_pedido, None)
+                        continue
+                    v_pedido.situacao = situacao_informada if situacao_informada in ('PENDENTE', 'PARCIAL', 'PAGO') else (v_pedido.situacao or 'PENDENTE')
                     v_pedido.forma_pagamento = forma_pagamento_nova
                     if prazo_enviado:
                         registrar_prazo_comercial(v_pedido, prazo_novo)
@@ -4446,27 +4565,26 @@ def editar_venda(id):
                 request.form.get('preco_venda', request.form.get('preco_unitario')),
                 default=0.0,
             )
-            venda.preco_venda = Decimal(str(preco_venda))
             venda.quantidade_venda = quantidade_venda
             lucro_percentual_float = safe_float(request.form.get('lucro_percentual'), default=0.0)
             lucro_percentual = Decimal(str(lucro_percentual_float))
             if lucro_percentual < 0:
                 lucro_percentual = Decimal('0')
-            tipo_operacao = (_clean_nullable_text(request.form.get('tipo_operacao')) or venda.tipo_operacao or 'VENDA').strip().upper()
-            if tipo_operacao not in ('VENDA', 'PERDA'):
-                tipo_operacao = 'VENDA'
-            if tipo_operacao != 'PERDA' and not forma_pagamento_nova:
-                db.session.rollback()
-                flash('Selecione a forma de pagamento.', 'error')
-                return redirect(request.referrer or url_for('vendas.listar_vendas'))
-            venda.tipo_operacao = tipo_operacao
-            venda.lucro_percentual = lucro_percentual if (lucro_percentual is not None and lucro_percentual > 0) else None
-            if tipo_operacao == 'PERDA':
-                venda.preco_venda = Decimal('0')
-                venda.situacao = 'PERDA'
-                venda.forma_pagamento = None
-                venda.lucro_percentual = None
-                registrar_prazo_comercial(venda, None)
+
+            if eh_perda:
+                _aplicar_regra_perda(venda)
+            else:
+                venda.tipo_operacao = 'VENDA'
+                venda.preco_venda = Decimal(str(preco_venda))
+                venda.lucro_percentual = lucro_percentual if lucro_percentual > 0 else None
+                if era_perda:
+                    sit_reversao = situacao_informada if situacao_informada in ('PENDENTE', 'PARCIAL', 'PAGO') else 'PENDENTE'
+                    venda.situacao = sit_reversao
+                    venda.forma_pagamento = forma_pagamento_nova
+                    if prazo_enviado:
+                        registrar_prazo_comercial(venda, prazo_novo)
+                    if sit_reversao == 'PENDENTE':
+                        venda.valor_pago = Decimal('0.00')
 
             # --- INTEGRAÇÃO COM CAIXA (PILOTO AUTOMÁTICO V4) ---
             vendas_do_pedido = vendas_do_pedido_alvo
@@ -4476,8 +4594,14 @@ def editar_venda(id):
             ).all()
             status_atual = str(venda.situacao).strip().upper() if venda.situacao else ''
             status_pago = status_atual in ('PAGO', 'CONCLUÍDO', 'PARCIAL')
-            eh_perda = tipo_operacao == 'PERDA'
-            if status_pago and not eh_perda and not lancamentos_existentes:
+            if eh_perda:
+                _limpar_caixa_da_linha_perda(venda, face_antes, vendas_do_pedido_alvo)
+                _aplicar_regra_perda(venda)
+            elif era_perda:
+                # Reversão desta linha: não apaga o recebimento das irmãs.
+                if status_atual == 'PAGO':
+                    _garantir_lancamento_caixa_da_linha(venda, forma_pagamento_nova)
+            elif status_pago and not lancamentos_existentes:
                 cliente = query_tenant(Cliente).filter_by(id=venda.cliente_id).first()
                 nome_cliente = cliente.nome_cliente if cliente else "Cliente Avulso"
                 forma_pgto = _clean_nullable_text(request.form.get('forma_pagamento')) or 'Dinheiro'
@@ -4527,26 +4651,44 @@ def editar_venda(id):
             # flush+loop, deletar lançamentos pelo formulário deixava o
             # valor_pago antigo "fantasma" nas vendas individuais, gerando
             # buckets inconsistentes em /admin/diagnosticar_saldos.
+            # Conversão/reversão de PERDA não reclassifica as irmãs.
             db.session.flush()
-            for v_alvo in vendas_do_pedido_alvo:
-                _resincronizar_pagamento_venda(v_alvo)
-
-            # Pedido marcado PAGO no formulário: o lançamento ancora só no
-            # 1º ID, então o resync acima pode rebaixar irmãs a PENDENTE
-            # com valor_pago=0. Reaplica a quitação em todas as linhas
-            # financeiras e garante valor_pago == face.
-            sit_form = str(situacao_nova or '').strip().upper()
-            if sit_form in ('PAGO', 'CONCLUÍDO') and not eh_perda:
-                for v_alvo in vendas_do_pedido_alvo:
-                    if str(getattr(v_alvo, 'tipo_operacao', 'VENDA') or 'VENDA').upper() == 'PERDA':
-                        continue
-                    v_alvo.situacao = 'PAGO'
-                    _garantir_valor_pago_se_pago(v_alvo)
-                _propagar_quitacao_para_irmas(venda)
+            if eh_perda or era_perda:
+                if not eh_perda:
+                    _resincronizar_pagamento_venda(venda)
+                    if situacao_informada == 'PAGO':
+                        venda.situacao = 'PAGO'
+                        venda.tipo_operacao = 'VENDA'
+                        _garantir_valor_pago_se_pago(venda)
+                    elif situacao_informada == 'PARCIAL':
+                        venda.situacao = 'PARCIAL'
+                        venda.tipo_operacao = 'VENDA'
+                    else:
+                        venda.situacao = 'PENDENTE'
+                        venda.tipo_operacao = 'VENDA'
+                        venda.valor_pago = Decimal('0.00')
+                else:
+                    _aplicar_regra_perda(venda)
             else:
                 for v_alvo in vendas_do_pedido_alvo:
-                    _garantir_valor_pago_se_pago(v_alvo)
-                    _propagar_quitacao_para_irmas(v_alvo)
+                    _resincronizar_pagamento_venda(v_alvo)
+
+                # Pedido marcado PAGO no formulário: o lançamento ancora só no
+                # 1º ID, então o resync acima pode rebaixar irmãs a PENDENTE
+                # com valor_pago=0. Reaplica a quitação em todas as linhas
+                # financeiras e garante valor_pago == face.
+                sit_form = situacao_informada
+                if sit_form == 'PAGO':
+                    for v_alvo in vendas_do_pedido_alvo:
+                        if linha_e_perda(v_alvo):
+                            continue
+                        v_alvo.situacao = 'PAGO'
+                        _garantir_valor_pago_se_pago(v_alvo)
+                    _propagar_quitacao_para_irmas(venda)
+                else:
+                    for v_alvo in vendas_do_pedido_alvo:
+                        _garantir_valor_pago_se_pago(v_alvo)
+                        _propagar_quitacao_para_irmas(v_alvo)
 
             db.session.commit()
 
@@ -4554,11 +4696,19 @@ def editar_venda(id):
             _venda_editada = query_tenant(Venda).filter_by(id=venda.id).first()
             if _venda_editada:
                 _cli_edit = query_tenant(Cliente).filter_by(id=_venda_editada.cliente_id).first()
+                if eh_perda and not era_perda:
+                    _extra_log = ' Convertida em PERDA: preço e recebíveis zerados; estoque não foi estornado.'
+                elif era_perda and not eh_perda:
+                    _extra_log = f" Revertida de PERDA para {_venda_editada.situacao}."
+                elif eh_perda:
+                    _extra_log = ' Mantida como PERDA.'
+                else:
+                    _extra_log = ''
                 registrar_log(
                     'EDITAR', 'VENDAS',
                     f"Venda #{_venda_editada.id} editada — Cliente: "
                     f"{_cli_edit.nome_cliente if _cli_edit else 'N/A'}, NF: {_venda_editada.nf or '-'}, "
-                    f"Total: R$ {_venda_editada.calcular_total():.2f}.",
+                    f"Total: R$ {_venda_editada.calcular_total():.2f}.{_extra_log}",
                 )
             flash('Venda atualizada com sucesso!', 'success')
             _next = request.form.get('_next', '').strip()
@@ -4898,19 +5048,26 @@ def atualizar_situacao_rapida(id):
             return jsonify({'status': 'erro', 'mensagem': 'Acesso negado.'}), 403
         _assumir_ownership_venda_orfa(venda)
 
+        era_perda = linha_e_perda(venda)
+        face_antes = (
+            Decimal(str(venda.preco_venda or 0)) * Decimal(str(venda.quantidade_venda or 0))
+        ).quantize(Decimal('0.01'))
         situacao_atual = (venda.situacao or '').strip().upper()
         venda.situacao = nova_situacao
 
         if nova_situacao == 'PERDA':
-            venda.forma_pagamento = None
-            venda.preco_venda = Decimal('0')
-            venda.tipo_operacao = 'PERDA'
-            venda.valor_pago = Decimal('0.00')
+            # Não devolve estoque: a quebra não volta para o galpão.
+            _aplicar_regra_perda(venda)
+            _limpar_caixa_da_linha_perda(venda, face_antes, _vendas_do_pedido(venda))
+            _aplicar_regra_perda(venda)
         elif nova_situacao == 'PAGO':
+            if era_perda:
+                venda.tipo_operacao = 'VENDA'
             valor_total = Decimal(str(venda.calcular_total() or Decimal('0.00')))
             venda.valor_pago = valor_total
             _garantir_valor_pago_se_pago(venda)
-            _propagar_quitacao_para_irmas(venda)
+            if not era_perda:
+                _propagar_quitacao_para_irmas(venda)
             # Cria lançamento no caixa só se ainda não existir um casando
             # ``Venda #N -%``. Evita duplicar quando o usuário alterna o
             # select PAGO → PAGO (idempotência defensiva).
@@ -4953,6 +5110,8 @@ def atualizar_situacao_rapida(id):
                         )
                         db.session.add(repasse_lanc)
         else:  # PENDENTE
+            if era_perda:
+                venda.tipo_operacao = 'VENDA'
             # Reabre a cobrança: deleta lançamentos da venda e zera valor_pago.
             if situacao_atual in ('PAGO', 'PARCIAL'):
                 lancamentos_existentes = query_tenant(LancamentoCaixa).filter(
@@ -4964,6 +5123,12 @@ def atualizar_situacao_rapida(id):
 
         db.session.commit()
         limpar_cache_dashboard()
+        if nova_situacao == 'PERDA' or era_perda:
+            registrar_log(
+                'EDITAR', 'VENDAS',
+                f"Venda #{venda.id}: situação {situacao_atual or '-'} → {nova_situacao} "
+                f"(operação {venda.tipo_operacao}).",
+            )
         return jsonify({'status': 'sucesso'}), 200
     except Exception as e:
         db.session.rollback()
