@@ -1660,6 +1660,25 @@ def _agregar_graficos_situacao_e_pendentes(query_factory, eh_pedido_sql):
     return graficos_situacao, pendentes_pagamento
 
 
+def _valor_boleto_de_documento(doc):
+    """Valor de um Documento do tipo BOLETO, ou None se não houver valor > 0."""
+    if doc is None:
+        return None
+    tipo = str(getattr(doc, 'tipo', '') or '').strip().upper()
+    if tipo != 'BOLETO':
+        return None
+    bruto = getattr(doc, 'valor', None)
+    if bruto is None:
+        return None
+    try:
+        valor = float(bruto)
+    except (TypeError, ValueError):
+        return None
+    if valor > 0:
+        return valor
+    return None
+
+
 @vendas_bp.route('/vendas')
 def listar_vendas():
     """
@@ -1882,6 +1901,10 @@ def listar_vendas():
 
     _todos_caminhos = _todos_caminhos_boleto | _todos_caminhos_nf
     _docs_por_caminho: dict = {}
+    # Valor do boleto por caminho, em dict simples (não no ORM). A listagem
+    # já carregou os Documento numa query só; o snapshot evita N+1 e sobrevive
+    # ao commit da herança de boleto, que expira as instâncias.
+    _valor_boleto_por_caminho: dict = {}
     if _todos_caminhos:
         _lista_caminhos = list(_todos_caminhos)
         _docs_pre = query_documentos_tenant().filter(
@@ -1897,6 +1920,13 @@ def listar_vendas():
                 _docs_por_caminho[_ca] = _d
             if _ua:
                 _docs_por_caminho[_ua] = _d
+            _valor_vb = _valor_boleto_de_documento(_d)
+            if _valor_vb is None:
+                continue
+            if _ca:
+                _valor_boleto_por_caminho[_ca] = _valor_vb
+            if _ua:
+                _valor_boleto_por_caminho[_ua] = _valor_vb
 
     for pedido in pedidos_agrupados:
         cb, cn = None, None
@@ -2166,6 +2196,23 @@ def listar_vendas():
                 _alvo['doc_boleto'] = _fonte.get('doc_boleto')
             if _dv_fonte and not _alvo.get('data_vencimento'):
                 _alvo['data_vencimento'] = _dv_fonte
+
+    # Valor real do boleto (Documento.valor) para o botão "Copiar NFs".
+    # Atributo transiente: não é coluna e não entra no flush/commit.
+    # Roda depois da herança para a filial enxergar o mesmo caminho da matriz.
+    for _pedido_vb in pedidos_agrupados:
+        _valor_pedido_vb = None
+        for _v_vb in _pedido_vb.get('vendas') or []:
+            _cb_vb = (getattr(_v_vb, 'caminho_boleto', None) or '').strip()
+            _valor_v = _valor_boleto_por_caminho.get(_cb_vb) if _cb_vb else None
+            _v_vb.valor_boleto_real = _valor_v
+            if _valor_pedido_vb is None and _valor_v is not None:
+                _valor_pedido_vb = _valor_v
+        if _valor_pedido_vb is None:
+            _cb_ped = (_pedido_vb.get('caminho_boleto') or '').strip()
+            if _cb_ped:
+                _valor_pedido_vb = _valor_boleto_por_caminho.get(_cb_ped)
+        _pedido_vb['valor_boleto_real'] = _valor_pedido_vb
 
     # Auto-healing: persiste a herança de boleto nas transferências.
     # É o único write aceito nesta rota GET — acontece só quando detecta
