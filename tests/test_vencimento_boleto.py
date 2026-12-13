@@ -5,9 +5,12 @@ from types import SimpleNamespace
 
 from services.vencimento_boleto import (
     chave_forma_vencida,
+    consolidar_forma_pagamento,
+    linha_e_perda,
     montar_blocos_vencidos,
     pedido_esta_vencido,
     registrar_prazo_comercial,
+    vencimento_linhas_venda,
 )
 
 
@@ -108,6 +111,65 @@ def test_pago_futuro_e_sem_data_ficam_de_fora():
         'forma_pagamento': 'BOLETO',
         'data_vencimento': hoje,
     }, hoje) is False
+
+
+def test_pedido_misto_ignora_perda_na_forma_e_no_vencimento():
+    """PERDA vem primeiro (id maior) e não pode esconder a venda vencida."""
+    perda = {
+        'tipo_operacao': 'PERDA',
+        'situacao': 'PERDA',
+        'forma_pagamento': None,
+        'preco_venda': 0,
+        'data_vencimento': date(2026, 12, 20),
+        'caminho_boleto': None,
+    }
+    venda = {
+        'tipo_operacao': 'VENDA',
+        'situacao': 'PENDENTE',
+        'forma_pagamento': 'BOLETO',
+        'data_vencimento': date(2026, 12, 10),
+        'caminho_boleto': 'boletos/7775.pdf',
+    }
+    linhas = [perda, venda]
+    assert linha_e_perda(perda) is True
+    assert linha_e_perda(venda) is False
+    assert consolidar_forma_pagamento(linhas) == 'BOLETO'
+    assert vencimento_linhas_venda(linhas) == date(2026, 12, 10)
+
+    hoje = date(2026, 12, 13)
+    pedido = {
+        'situacao': 'PENDENTE',
+        'forma_pagamento': consolidar_forma_pagamento(linhas),
+        'data_vencimento': vencimento_linhas_venda(linhas),
+    }
+    assert pedido_esta_vencido(pedido, hoje) is True
+    assert chave_forma_vencida(pedido['forma_pagamento']) == 'BOLETO'
+
+
+def test_so_perda_nao_entra_e_boleto_inferido_pelo_arquivo():
+    perda = {
+        'tipo_operacao': 'VENDA',
+        'situacao': 'PERDA',
+        'forma_pagamento': '',
+        'data_vencimento': date(2026, 12, 1),
+    }
+    assert linha_e_perda(perda) is True
+    assert consolidar_forma_pagamento([perda]) is None
+    assert vencimento_linhas_venda([perda]) is None
+    assert pedido_esta_vencido({
+        'situacao': 'PERDA',
+        'forma_pagamento': None,
+        'data_vencimento': date(2026, 12, 1),
+    }, date(2026, 12, 13)) is False
+
+    sem_forma = {
+        'tipo_operacao': 'VENDA',
+        'situacao': 'PENDENTE',
+        'forma_pagamento': None,
+        'caminho_boleto': 'boletos/7775.pdf',
+        'data_vencimento': date(2026, 12, 10),
+    }
+    assert consolidar_forma_pagamento([perda, sem_forma]) == 'BOLETO'
 
 
 def test_blocos_respeitam_ordem_e_pulam_vazios():

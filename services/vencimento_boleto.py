@@ -39,6 +39,57 @@ def _forma_norm(forma) -> str:
     return str(forma or '').strip().upper()
 
 
+def _ler_campo(origem, nome):
+    if isinstance(origem, dict):
+        return origem.get(nome)
+    return getattr(origem, nome, None)
+
+
+def linha_e_perda(linha) -> bool:
+    """Linha de quebra: ``tipo_operacao`` ou ``situacao`` igual a PERDA.
+
+    A forma de pagamento e o vencimento dessa linha não representam a
+    cobrança do pedido. Pedido misto (perda + venda) continua cobrável.
+    """
+    if linha is None:
+        return False
+    tipo = str(_ler_campo(linha, 'tipo_operacao') or 'VENDA').strip().upper()
+    situacao = str(_ler_campo(linha, 'situacao') or '').strip().upper()
+    return tipo == 'PERDA' or situacao == 'PERDA'
+
+
+def consolidar_forma_pagamento(linhas, caminho_boleto=None):
+    """Forma da cobrança, ignorando linhas de perda.
+
+    Usa a primeira forma preenchida das linhas de venda. Se nenhuma tiver
+    forma mas houver boleto vinculado, devolve ``BOLETO``.
+    """
+    for linha in linhas or []:
+        if linha_e_perda(linha):
+            continue
+        forma = str(_ler_campo(linha, 'forma_pagamento') or '').strip()
+        if forma:
+            return forma
+        caminho_linha = str(_ler_campo(linha, 'caminho_boleto') or '').strip()
+        if caminho_linha and not str(caminho_boleto or '').strip():
+            caminho_boleto = caminho_linha
+    if str(caminho_boleto or '').strip():
+        return 'BOLETO'
+    return None
+
+
+def vencimento_linhas_venda(linhas):
+    """Menor vencimento entre as linhas que não são perda."""
+    datas = []
+    for linha in linhas or []:
+        if linha_e_perda(linha):
+            continue
+        data = _como_data(_ler_campo(linha, 'data_vencimento'))
+        if data is not None:
+            datas.append(data)
+    return min(datas) if datas else None
+
+
 def cobranca_de_boleto(forma_pagamento, caminho_boleto=None) -> bool:
     """True quando a cobrança é boleto pela forma ou pelo arquivo vinculado."""
     if 'BOLETO' in _forma_norm(forma_pagamento):

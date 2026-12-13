@@ -89,9 +89,12 @@ from services.query_utils import filtro_ano_data_venda
 from services.files_utils import _deletar_cloudinary_seguro
 from services.pendencia_documental import texto_pendencia_documental
 from services.vencimento_boleto import (
+    consolidar_forma_pagamento,
+    linha_e_perda,
     montar_blocos_vencidos,
     pedido_esta_vencido,
     registrar_prazo_comercial,
+    vencimento_linhas_venda,
 )
 from services.faturadora import (
     grupo_dentro_limite_transferencia,
@@ -2014,17 +2017,16 @@ def listar_vendas():
         pedido['tem_documentos'] = bool(docs_do_pedido or doc_boleto or doc_nf or cb or cn)
         pedido['primeiro_documento_id'] = docs_do_pedido[0].id if docs_do_pedido else (doc_nf.id if doc_nf else (doc_boleto.id if doc_boleto else None))
         vendas_do_pedido = pedido.get('vendas', [])
-        pedido['tem_item_perda'] = any(
-            str(getattr(v, 'tipo_operacao', 'VENDA') or 'VENDA').upper() == 'PERDA'
-            for v in vendas_do_pedido
-        )
-        pedido['tem_item_venda'] = any(
-            str(getattr(v, 'tipo_operacao', 'VENDA') or 'VENDA').upper() != 'PERDA'
-            for v in vendas_do_pedido
-        )
-        total_valor_pedido = float(pedido.get('total_valor') or 0)
-        if total_valor_pedido <= 0 and pedido['tem_item_perda']:
+        # A query ordena por id decrescente: a linha de PERDA, gravada
+        # depois, vinha primeiro e congelava forma vazia (`--`) e um
+        # vencimento que não é o da cobrança. O filtro de vencidos então
+        # deixava o pedido de fora ou no bloco OUTROS.
+        linhas_reais = [v for v in vendas_do_pedido if not linha_e_perda(v)]
+        pedido['tem_item_perda'] = any(linha_e_perda(v) for v in vendas_do_pedido)
+        pedido['tem_item_venda'] = bool(linhas_reais)
+        if not linhas_reais:
             pedido['situacao'] = 'PERDA'
+            pedido['forma_pagamento'] = None
         else:
             # Classificacao do pedido virtual (cliente+nf+data) a partir
             # das Vendas filhas. Regra anterior usava `any(s == 'PENDENTE')`
@@ -2036,15 +2038,7 @@ def listar_vendas():
             # se ha pagamento em qualquer filha (com tolerancia de 1 centavo
             # para arredondamento), o pedido e PARCIAL (ou PAGO se cobrir
             # todo o valor financeiro).
-            vendas_financeiras = [
-                v for v in vendas_do_pedido
-                if str(getattr(v, 'tipo_operacao', 'VENDA') or 'VENDA').upper() != 'PERDA'
-            ]
-            # Fallback de seguranca: se nao ha vendas financeiras (pedido
-            # so de PERDA mas com valor>0, caso atipico), reusa todas para
-            # nao deixar situacao indefinida.
-            if not vendas_financeiras:
-                vendas_financeiras = list(vendas_do_pedido)
+            vendas_financeiras = linhas_reais
 
             total_valor_financeiro = sum(
                 float(v.calcular_total() or 0) for v in vendas_financeiras
@@ -2079,6 +2073,9 @@ def listar_vendas():
                 pedido['situacao'] = 'PARCIAL'
             else:
                 pedido['situacao'] = 'PENDENTE'
+            pedido['forma_pagamento'] = consolidar_forma_pagamento(
+                linhas_reais, pedido.get('caminho_boleto'),
+            )
         pedido['eh_fornecedor_pedido'] = faturadora_eh_pedido(
             pedido.get('empresa_faturadora'), _nomes_pedido,
         )
@@ -2091,12 +2088,8 @@ def listar_vendas():
             float(pedido.get('total_valor') or 0) - float(pedido.get('total_valor_pago') or 0),
             0.0,
         )
-        dv = None
-        for vv in pedido.get('vendas', []):
-            if getattr(vv, 'data_vencimento', None) is not None:
-                dv = vv.data_vencimento
-                break
-        if dv is None and doc_boleto and getattr(doc_boleto, 'data_vencimento', None) is not None:
+        dv = vencimento_linhas_venda(linhas_reais)
+        if dv is None and linhas_reais and doc_boleto and getattr(doc_boleto, 'data_vencimento', None) is not None:
             dv = doc_boleto.data_vencimento
         pedido['data_vencimento'] = dv
         hoje = get_hoje_brasil()
@@ -2104,6 +2097,27 @@ def listar_vendas():
         # dinheiro e PIX. A data pode vir da venda ou do PDF do boleto.
         pedido['is_vencido'] = pedido_esta_vencido(pedido, hoje)
         pedido['is_vencido_para_abatimento'] = pedido['is_vencido']
+
+    # Pedido misto sem forma na linha de venda herda BOLETO se outra
+    # cobrança da mesma NF e faturadora já é boleto (transferência).
+    _boleto_por_nf_fat = set()
+    for _p_forma in pedidos_agrupados:
+        _nf_forma = nf_digitos(_p_forma.get('nf'))
+        if not _nf_forma:
+            continue
+        _fat_forma = normalizar_empresa_faturadora(_p_forma.get('empresa_faturadora'))
+        _fp_forma = str(_p_forma.get('forma_pagamento') or '').upper()
+        if 'BOLETO' in _fp_forma or (_p_forma.get('caminho_boleto') or '').strip():
+            _boleto_por_nf_fat.add((_nf_forma, _fat_forma))
+    for _p_forma in pedidos_agrupados:
+        if str(_p_forma.get('situacao') or '').strip().upper() == 'PERDA':
+            continue
+        if (_p_forma.get('forma_pagamento') or '').strip():
+            continue
+        _nf_forma = nf_digitos(_p_forma.get('nf'))
+        _fat_forma = normalizar_empresa_faturadora(_p_forma.get('empresa_faturadora'))
+        if _nf_forma and (_nf_forma, _fat_forma) in _boleto_por_nf_fat:
+            _p_forma['forma_pagamento'] = 'BOLETO'
 
     n_nf = sum(1 for p in pedidos_agrupados if (p.get('caminho_nf') or '').strip())  # noqa: F841
     n_boleto = sum(1 for p in pedidos_agrupados if (p.get('caminho_boleto') or '').strip())  # noqa: F841

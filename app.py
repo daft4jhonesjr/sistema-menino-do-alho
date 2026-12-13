@@ -5254,7 +5254,10 @@ def _contar_cobrancas_pendentes_visiveis(empresa_id=None, ano=None, quando='venc
         _ano_ini, _ano_fim = filtro_ano_data_venda(ano_ativo, Venda.data_venda)
 
         tipo_op_norm = func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA'))
-        eh_perda = tipo_op_norm == 'PERDA'
+        sit_norm = func.upper(func.coalesce(Venda.situacao, ''))
+        # Mesma regra de ``linha_e_perda``: tipo ou situação PERDA não
+        # define vencimento, forma nem saldo do pedido misto.
+        eh_perda = or_(tipo_op_norm == 'PERDA', sit_norm == 'PERDA')
 
         # Mesma regra de "consumidor final" usada no agrupamento de pedidos
         # da listagem: CNPJ nulo/vazio/"0"/"00000000000000".
@@ -5283,18 +5286,29 @@ def _contar_cobrancas_pendentes_visiveis(empresa_id=None, ano=None, quando='venc
             else_=0,
         )
 
-        # Agregação 100% no banco: um linha por pedido (grupo), não por venda.
-        # ``func.min(data_vencimento)`` cobre o caso comum (vencimento direto
-        # na venda); ``func.min(caminho_boleto)`` só é usado como "pista" para
-        # o fallback via Documento, resolvido depois em lote (não por pedido).
+        # Agregação 100% no banco: uma linha por pedido (grupo), não por venda.
+        # Vencimento e caminho ignoram linha de PERDA. A data da quebra,
+        # quando era a única preenchida, impedia o fallback do boleto e
+        # a contagem divergia da tabela.
+        dv_venda = case((eh_perda, None), else_=Venda.data_vencimento)
+        caminho_venda = case(
+            (
+                or_(
+                    eh_perda,
+                    func.trim(func.coalesce(Venda.caminho_boleto, '')) == '',
+                ),
+                None,
+            ),
+            else_=Venda.caminho_boleto,
+        )
         grupos = (
             db.session.query(
                 func.sum(valor_financeiro).label('total_valor'),
                 func.sum(pago_financeiro).label('total_pago'),
                 func.sum(eh_financeira).label('qtd_financeiras'),
                 func.sum(nao_pago_financeira).label('qtd_nao_pago'),
-                func.min(Venda.data_vencimento).label('dv_direto'),
-                func.min(Venda.caminho_boleto).label('caminho_repr'),
+                func.min(dv_venda).label('dv_direto'),
+                func.min(caminho_venda).label('caminho_repr'),
             )
             .select_from(Venda)
             .join(Cliente, Venda.cliente_id == Cliente.id)
@@ -5302,7 +5316,13 @@ def _contar_cobrancas_pendentes_visiveis(empresa_id=None, ano=None, quando='venc
                 Venda.empresa_id == eid,
                 _ano_ini, _ano_fim,
             )
-            .group_by(Venda.cliente_id, Venda.data_venda, is_consumidor_final, discriminador_pedido)
+            .group_by(
+                Venda.cliente_id,
+                Venda.data_venda,
+                Venda.empresa_faturadora,
+                is_consumidor_final,
+                discriminador_pedido,
+            )
             .all()
         )
 
