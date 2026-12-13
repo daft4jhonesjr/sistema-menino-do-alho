@@ -248,7 +248,7 @@
                 data-itens='{{ itens_nf|tojson }}'>
                 <i data-lucide="clipboard-copy" class="w-4 h-4" aria-hidden="true"></i>
             </button>
-            {# NF, boleto e upload: boleto sempre; demais formas só com NF ou arquivo. #}
+            {# Boleto só se a forma for boleto ou já houver arquivo. NF segue com número ou PDF. #}
             {% set _fp_acoes = (pedido.forma_pagamento or '')|upper %}
             {% set _ns_acoes = namespace(boleto=('BOLETO' in _fp_acoes)) %}
             {% for _v_fp in pedido.vendas or [] %}
@@ -258,8 +258,10 @@
             {% endfor %}
             {% set _nf_txt = (pedido.nf or '')|trim %}
             {% set _nf_preenchida = _nf_txt and _nf_txt != '-' %}
-            {% set _exibir_docs_acao = _ns_acoes.boleto or _nf_preenchida or pedido.caminho_nf or pedido.caminho_boleto %}
-            {% if _exibir_docs_acao %}
+            {% set _tem_boleto = _ns_acoes.boleto or pedido.caminho_boleto %}
+            {% set _exibir_nf = _ns_acoes.boleto or pedido.caminho_nf or _nf_preenchida %}
+            {% set _exibir_upload = (_ns_acoes.boleto and (not pedido.caminho_boleto or not pedido.caminho_nf)) or (_nf_preenchida and not pedido.caminho_nf) %}
+            {% if _exibir_nf %}
             {% if pedido.caminho_nf %}
             {% set _doc_nf = pedido.doc_nf %}
             {% set _url_nf = url_for('documentos.ver_nf_venda', id=pedido.primeira_venda_id) %}
@@ -284,6 +286,8 @@
             </button>
             <input type="file" id="upload-nf-{{ pedido.primeira_venda_id }}" accept="application/pdf" class="hidden" data-tipo-documento="nf" onchange="uploadManualNF({{ pedido.primeira_venda_id }}, this)">
             {% endif %}
+            {% endif %}
+            {% if _tem_boleto %}
             {% if pedido.caminho_boleto %}
             {% set _doc_boleto = pedido.doc_boleto %}
             {% set _url_boleto = url_for('documentos.ver_boleto_venda', id=pedido.primeira_venda_id) %}
@@ -308,6 +312,8 @@
             </button>
             <input type="file" id="upload-boleto-{{ pedido.primeira_venda_id }}" accept="application/pdf" class="hidden" data-tipo-documento="boleto" onchange="uploadManualNF({{ pedido.primeira_venda_id }}, this)">
             {% endif %}
+            {% endif %}
+            {% if _exibir_upload %}
             <button type="button"
                     onclick="event.preventDefault(); event.stopPropagation(); document.getElementById('upload-manual-{{ pedido.primeira_venda_id }}').click()"
                     title="{{ 'Substituir NF ou Boleto (PDF)' if pedido.caminho_nf and pedido.caminho_boleto else 'Enviar NF ou Boleto (PDF)' }}"
