@@ -96,6 +96,11 @@ from services.faturadora import (
     obter_raiz_cnpj_cliente,
     qtd_pedidos_transferencia,
 )
+from services.transferencia_documentos import (
+    herdar_documentos_transferencia,
+    marcar_heranca_bloqueada,
+    realocar_documentos_compartilhados,
+)
 from services.documentos_services import (
     _processar_documento, _processar_pdf,
     _processar_documentos_pendentes,
@@ -2006,6 +2011,7 @@ def vincular_documento_venda(id):
             path=path,
             numero_nf=documento.numero_nf or documento.nf_extraida or venda.nf,
         )
+        herdar_documentos_transferencia(vendas_pedido)
 
         db.session.commit()
         limpar_cache_dashboard()
@@ -2051,12 +2057,11 @@ def desvincular_documento_venda(venda_id):
     """Quebra o vínculo entre um documento (boleto ou NF) e um pedido.
 
     Não exclui o ``Documento`` em si — apenas:
-      * zera ``Documento.venda_id`` do(s) documento(s) ligado(s) ao pedido;
-      * limpa ``caminho_boleto`` / ``caminho_nf`` em todas as vendas do
-        pedido (mantém o agrupamento Cliente+NF+Data sincronizado, simétrico
-        ao ``vincular_documento_venda``);
-      * zera ``Venda.data_vencimento`` quando estava herdada do boleto, para
-        que a próxima vinculação possa propagar a data correta.
+      * limpa ``caminho_boleto`` / ``caminho_nf`` neste pedido e bloqueia
+        a herança automática, para a listagem não recolocar o arquivo;
+      * se outro pedido de transferência ainda usa o mesmo caminho, aponta
+        ``Documento.venda_id`` para ele e não apaga o arquivo;
+      * zera ``Venda.data_vencimento`` quando o boleto é desvinculado.
 
     Espera ``tipo`` no corpo (form ou JSON) com um de: ``BOLETO`` | ``NF``.
     Resposta: JSON quando AJAX, redirect+flash em fluxo navegado.
@@ -2108,10 +2113,9 @@ def desvincular_documento_venda(venda_id):
             docs_q = docs_q.filter(False)
 
         documentos_afetados = docs_q.all()
-        for doc in documentos_afetados:
-            doc.venda_id = None
+        marcar_heranca_bloqueada(vendas_pedido, 'boleto' if tipo == 'BOLETO' else 'nf')
 
-        # 2) Limpa os campos espelhados em todas as vendas do pedido.
+        # Limpa só este pedido. Irmãs de transferência conservam o caminho.
         for vv in vendas_pedido:
             if tipo == 'BOLETO':
                 vv.caminho_boleto = None
@@ -2120,6 +2124,12 @@ def desvincular_documento_venda(venda_id):
                 vv.data_vencimento = None
             else:
                 vv.caminho_nf = None
+
+        db.session.flush()
+        realocar_documentos_compartilhados(
+            documentos_afetados,
+            getattr(venda, 'empresa_id', None),
+        )
 
         db.session.commit()
         limpar_cache_dashboard()

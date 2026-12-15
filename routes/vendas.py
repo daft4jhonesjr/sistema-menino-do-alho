@@ -21,6 +21,7 @@ Rotas extraídas do legado ``app.py`` (Fase 3 da refatoração):
     * GET  /venda/recibo/<id>                       recibo_venda
     * GET  /api/pedidos                             api_pedidos
     * POST /api/vendas/<id>/desvincular/<tipo>      desvincular_documento_rapido
+    * POST /api/vendas/sincronizar_transferencias   sincronizar_transferencias
     * POST /api/vendas/<id>/clonar_documentos       clonar_documentos_por_nf
     * POST /vendas/deletar_massa                    vendas_deletar_massa
     * POST /vendas/editar_massa                     vendas_editar_massa
@@ -112,6 +113,13 @@ from services.faturadora import (
     normalizar_empresa_faturadora,
     obter_raiz_cnpj_cliente,
     qtd_pedidos_transferencia,
+)
+from services.transferencia_documentos import (
+    herdar_documentos_transferencia,
+    marcar_heranca_bloqueada,
+    nfs_brutas_dos_grupos_na_pagina,
+    realocar_documentos_compartilhados,
+    sincronizar_lista_por_grupos,
 )
 from services.fornecedor_pedido import (
     expr_eh_fornecedor_pedido,
@@ -2183,8 +2191,9 @@ def listar_vendas():
     # dígitos; JNS e outra empresa com a mesma NF não herdam tag nem boleto.
     # Conta pedidos distintos (cliente + data), não linhas de item.
     # A tag só entra com 2 ou 3 pedidos nesse grupo.
-    # A herança de boleto abaixo é a sincronização de transferências
-    # (não há rota /api/vendas/sincronizar_transferencias).
+    # NF e boleto da transferência são a mesma referência de arquivo
+    # (``_sincronizar_documentos_grupo_transferencia``). A rota
+    # POST /api/vendas/sincronizar_transferencias faz o mesmo no tenant.
     _rows_nf_fat = (
         db.session.query(
             Venda.nf,
@@ -2228,10 +2237,15 @@ def listar_vendas():
         _dv_doc = getattr(_doc_sync, 'data_vencimento', None) if _doc_sync is not None else None
         _cb_sync = (_pedido_sync.get('caminho_boleto') or '').strip()
         for _v_sync in separar_linhas_pedido(_pedido_sync.get('vendas') or [])[0]:
-            if _cb_sync and not (getattr(_v_sync, 'caminho_boleto', None) or '').strip():
+            _boleto_bloqueado = bool(getattr(_v_sync, 'heranca_boleto_bloqueada', False))
+            if (
+                _cb_sync
+                and not (getattr(_v_sync, 'caminho_boleto', None) or '').strip()
+                and not _boleto_bloqueado
+            ):
                 _v_sync.caminho_boleto = _cb_sync
                 houve_sync_forma = True
-            if _dv_doc and not getattr(_v_sync, 'data_vencimento', None):
+            if _dv_doc and not getattr(_v_sync, 'data_vencimento', None) and not _boleto_bloqueado:
                 _v_sync.aplicar_vencimento_e_prazo(_dv_doc)
                 houve_sync_forma = True
             if _cb_sync and not (getattr(_v_sync, 'forma_pagamento', None) or '').strip():
@@ -2283,23 +2297,85 @@ def listar_vendas():
         for _alvo in _grupo:
             _ativas_alvo = separar_linhas_pedido(_alvo.get('vendas') or [])[0]
             for _v_alvo in _ativas_alvo:
-                if _cb_fonte and not (_v_alvo.caminho_boleto or '').strip():
-                    _v_alvo.caminho_boleto = _cb_fonte
-                    houve_alteracao_transferencia = True
-                if _dv_fonte and not _v_alvo.data_vencimento:
+                # Caminho de NF/boleto fica na sincronização central logo
+                # abaixo: ela respeita o desvínculo manual e inclui irmãs
+                # que não estão nesta página.
+                _boleto_bloqueado = bool(getattr(_v_alvo, 'heranca_boleto_bloqueada', False))
+                if _dv_fonte and not _v_alvo.data_vencimento and not _boleto_bloqueado:
                     _v_alvo.aplicar_vencimento_e_prazo(_dv_fonte)
                     houve_alteracao_transferencia = True
                 if _fp_fonte and not (getattr(_v_alvo, 'forma_pagamento', None) or '').strip():
                     _v_alvo.forma_pagamento = _fp_fonte
                     houve_alteracao_transferencia = True
-            if _alvo is _fonte:
-                continue
-            if _cb_fonte and not _caminho_bruto(_alvo):
-                _alvo['caminho_boleto'] = _cb_fonte
-            if _fonte.get('doc_boleto') and not _alvo.get('doc_boleto'):
-                _alvo['doc_boleto'] = _fonte.get('doc_boleto')
             if _dv_fonte and not _alvo.get('data_vencimento'):
                 _alvo['data_vencimento'] = _dv_fonte
+
+    # Mesma URL de NF e de boleto para matriz/filial (até 3 pedidos).
+    # Busca irmãs fora do recorte da página e não recria arquivo.
+    houve_sync_docs = False
+    _nfs_sync = nfs_brutas_dos_grupos_na_pagina(_rows_nf_fat, pedidos_agrupados)
+    if _nfs_sync:
+        # Só NFs cujo grupo completo tem 2 ou 3 pedidos. Um recorte da
+        # página com 2 de 4 não pode ser tratado como transferência.
+        _vendas_irmas = (
+            query_tenant(Venda)
+            .options(joinedload(Venda.cliente))
+            .filter(Venda.nf.in_(_nfs_sync))
+            .all()
+        )
+        houve_sync_docs = sincronizar_lista_por_grupos(_vendas_irmas)
+
+    if houve_sync_docs:
+        _paths_novos = set()
+        for _pedido_reflete in pedidos_agrupados:
+            for _venda_reflete in _pedido_reflete.get('vendas') or []:
+                for _campo_reflete in ('caminho_boleto', 'caminho_nf'):
+                    _caminho_reflete = (getattr(_venda_reflete, _campo_reflete, None) or '').strip()
+                    if _caminho_reflete and _caminho_reflete not in _docs_por_caminho:
+                        _paths_novos.add(_caminho_reflete)
+        if _paths_novos:
+            _docs_novos = query_documentos_tenant().filter(or_(
+                Documento.caminho_arquivo.in_(list(_paths_novos)),
+                Documento.url_arquivo.in_(list(_paths_novos)),
+            )).all()
+            for _doc_novo in _docs_novos:
+                for _chave_doc in (
+                    (_doc_novo.caminho_arquivo or '').strip(),
+                    (_doc_novo.url_arquivo or '').strip(),
+                ):
+                    if _chave_doc:
+                        _docs_por_caminho.setdefault(_chave_doc, _doc_novo)
+                        _valor_novo = _valor_positivo_documento(_doc_novo)
+                        if _valor_novo is not None:
+                            _valor_por_caminho.setdefault(_chave_doc, _valor_novo)
+
+    def _refletir_caminhos_pedido(_pedido_reflete):
+        _cb_reflete = _cn_reflete = None
+        for _venda_reflete in _pedido_reflete.get('vendas') or []:
+            if not _cb_reflete:
+                _bruto_b = (getattr(_venda_reflete, 'caminho_boleto', None) or '').strip()
+                if _bruto_b:
+                    _cb_reflete = _bruto_b
+            if not _cn_reflete:
+                _bruto_n = (getattr(_venda_reflete, 'caminho_nf', None) or '').strip()
+                if _bruto_n:
+                    _cn_reflete = _bruto_n
+        if _cb_reflete:
+            _pedido_reflete['caminho_boleto'] = _cb_reflete
+            _doc_b = _docs_por_caminho.get(_cb_reflete)
+            if _doc_b is not None:
+                _pedido_reflete['doc_boleto'] = _doc_b
+        if _cn_reflete:
+            _pedido_reflete['caminho_nf'] = _cn_reflete
+            _doc_n = _docs_por_caminho.get(_cn_reflete)
+            if _doc_n is not None:
+                _pedido_reflete['doc_nf'] = _doc_n
+        if _cb_reflete or _cn_reflete:
+            _pedido_reflete['tem_documentos'] = True
+
+    if houve_sync_docs or houve_alteracao_transferencia:
+        for _pedido_reflete in pedidos_agrupados:
+            _refletir_caminhos_pedido(_pedido_reflete)
 
     # Valor oficial do boleto ou da DANFE para o botão "Copiar NFs".
     # Atributo transiente: não é coluna e não entra no flush/commit.
@@ -2371,24 +2447,27 @@ def listar_vendas():
     # É o único write aceito nesta rota GET — acontece só quando detecta
     # inconsistência real (filial sem boleto enquanto a matriz já tem,
     # ou linha de venda sem forma enquanto a NF já é boleto).
-    if houve_alteracao_transferencia or houve_sync_forma:
+    if houve_alteracao_transferencia or houve_sync_forma or houve_sync_docs:
         try:
-            # Sincroniza Documentos órfãos dos boletos herdados (sai da fila).
-            _paths_boleto_sync = set()
+            # Sincroniza Documentos órfãos dos arquivos herdados (sai da fila).
+            _paths_doc_sync = set()
             for _p in pedidos_agrupados:
                 for _v in _p.get('vendas') or []:
                     _cb = (getattr(_v, 'caminho_boleto', None) or '').strip()
+                    _cn = (getattr(_v, 'caminho_nf', None) or '').strip()
                     if _cb:
-                        _paths_boleto_sync.add((_v.id, _cb, getattr(_v, 'nf', None)))
+                        _paths_doc_sync.add((_v.id, 'BOLETO', _cb, getattr(_v, 'nf', None)))
+                    if _cn:
+                        _paths_doc_sync.add((_v.id, 'NOTA_FISCAL', _cn, getattr(_v, 'nf', None)))
             _vistos_path = set()
-            for _vid, _cb, _nf in _paths_boleto_sync:
-                if _cb in _vistos_path:
+            for _vid, _tipo_sync, _caminho_sync, _nf in _paths_doc_sync:
+                if (_tipo_sync, _caminho_sync) in _vistos_path:
                     continue
-                _vistos_path.add(_cb)
+                _vistos_path.add((_tipo_sync, _caminho_sync))
                 _v_ref = db.session.get(Venda, _vid)
                 if _v_ref is not None:
                     _sincronizar_documentos_pendentes_apos_vinculo(
-                        _v_ref, 'BOLETO', path=_cb, numero_nf=_nf,
+                        _v_ref, _tipo_sync, path=_caminho_sync, numero_nf=_nf,
                     )
             db.session.commit()
             total_geral_a_receber = float(_q_totais.scalar() or 0)
@@ -3798,6 +3877,7 @@ def nova_venda():
         for venda_gravada in vendas_gravadas:
             registrar_prazo_comercial(venda_gravada, prazo_dias)
         db.session.flush()
+        herdar_documentos_transferencia(vendas_gravadas)
         # --- INTEGRAÇÃO COM CAIXA (PILOTO AUTOMÁTICO V4) ---
         if venda and tipo_operacao != 'PERDA' and str(venda.situacao or '').strip().upper() in ('PAGO', 'CONCLUÍDO'):
             for venda_gravada in vendas_gravadas:
@@ -3895,6 +3975,7 @@ def processar_carrinho():
 
     try:
         processados = 0
+        vendas_criadas = []
         for obj in itens:
             if not isinstance(obj, dict):
                 return jsonify(ok=False, mensagem='Item do carrinho em formato inválido.'), 400
@@ -4004,6 +4085,7 @@ def processar_carrinho():
                     **campos_venda,
                 )
                 registrar_prazo_comercial(venda_pedido, prazo_dias)
+                vendas_criadas.append(venda_pedido)
                 processados += 1
                 continue
 
@@ -4023,8 +4105,11 @@ def processar_carrinho():
                 )
                 registrar_prazo_comercial(venda_lote, prazo_dias)
                 db.session.add(venda_lote)
+                vendas_criadas.append(venda_lote)
                 processados += 1
 
+        db.session.flush()
+        herdar_documentos_transferencia(vendas_criadas)
         db.session.commit()
         limpar_cache_dashboard()
         msg_ok = f'{processados} venda(s) registrada(s) com sucesso.'
@@ -4107,6 +4192,8 @@ def venda_adicionar_item():
             empresa_id=empresa_id_atual(),
         )
         db.session.add(nova_venda_obj)
+    db.session.flush()
+    herdar_documentos_transferencia([venda_existente])
     db.session.commit()
     limpar_cache_dashboard()
     flash('Produto adicionado ao pedido com sucesso!', 'success')
@@ -4699,6 +4786,10 @@ def editar_venda(id):
                         _garantir_valor_pago_se_pago(v_alvo)
                         _propagar_quitacao_para_irmas(v_alvo)
 
+            db.session.flush()
+            for _v_herda in vendas_do_pedido_alvo:
+                db.session.expire(_v_herda, ['cliente'])
+            herdar_documentos_transferencia(vendas_do_pedido_alvo)
             db.session.commit()
 
             limpar_cache_dashboard()
@@ -5492,6 +5583,53 @@ def _precisa_clonar_caminho(caminho):
     return not _documento_existe_para_caminho(caminho)
 
 
+@vendas_bp.route('/api/vendas/sincronizar_transferencias', methods=['POST'])
+def sincronizar_transferencias():
+    """Copia ``caminho_nf`` e ``caminho_boleto`` entre pedidos de transferência.
+
+    Mesmo tenant, mesma NF normalizada, mesma faturadora e mesma raiz de
+    CNPJ, com 2 ou 3 pedidos. Reutiliza a string já salva. Não desfaz
+    desvínculo manual. Responde JSON e só grava se algum campo mudou.
+    """
+    vendas = (
+        query_tenant(Venda)
+        .options(joinedload(Venda.cliente))
+        .filter(
+            Venda.nf.isnot(None),
+            Venda.nf != '',
+            Venda.nf != '-',
+        )
+        .all()
+    )
+    try:
+        alterou = sincronizar_lista_por_grupos(vendas)
+        if alterou:
+            db.session.commit()
+            limpar_cache_dashboard()
+        else:
+            db.session.rollback()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.error(
+            '[sincronizar_transferencias] Falha ao compartilhar NF/boleto',
+            exc_info=True,
+        )
+        return jsonify({
+            'ok': False,
+            'atualizado': False,
+            'mensagem': 'Não foi possível sincronizar os documentos da transferência.',
+        }), 500
+    return jsonify({
+        'ok': True,
+        'atualizado': bool(alterou),
+        'mensagem': (
+            'Documentos de transferência sincronizados.'
+            if alterou
+            else 'Nenhuma referência precisava ser copiada.'
+        ),
+    })
+
+
 @vendas_bp.route('/api/vendas/<int:id>/clonar_documentos', methods=['POST'])
 def clonar_documentos_por_nf(id):
     """Copia ``caminho_nf`` / ``caminho_boleto`` de outra venda com a mesma NF.
@@ -5741,6 +5879,7 @@ def clonar_documentos_por_nf(id):
             venda_atual, 'BOLETO', path=cb_fonte, numero_nf=nf_raw,
         )
 
+    herdar_documentos_transferencia(alvos)
     db.session.commit()
     limpar_cache_dashboard()
     mensagem = f'Sucesso! {arquivos_copiados} arquivo(s) copiado(s).'
@@ -5929,6 +6068,7 @@ def upload_manual_nf(id):
             data_vencimento=data_vencimento if tipo_final == 'BOLETO' else None,
             ler_vencimento=tipo_final == 'BOLETO' and data_vencimento is None,
         )
+        herdar_documentos_transferencia(vendas_pedido)
 
         _sincronizar_documentos_pendentes_apos_vinculo(
             venda,
@@ -6011,7 +6151,10 @@ def desvincular_documento_rapido(id, tipo_documento):
 
     ``tipo_documento``: ``nf`` | ``boleto``.
     Limpa ``caminho_nf`` / ``caminho_boleto`` (+ ``data_vencimento`` no boleto)
-    e zera ``Documento.venda_id``. Não apaga o arquivo nem o número da NF.
+    só neste pedido e marca a herança como bloqueada, para a listagem não
+    recolocar o arquivo. Se outro pedido de transferência ainda aponta
+    para o mesmo caminho, o ``Documento`` passa a referir esse pedido e
+    o arquivo no Cloudinary/disco não é apagado. O número da NF permanece.
     """
     tipo_raw = (tipo_documento or '').strip().lower()
     if tipo_raw not in ('nf', 'boleto'):
@@ -6060,8 +6203,7 @@ def desvincular_documento_rapido(id, tipo_documento):
             docs_q = docs_q.filter(False)
 
         documentos_afetados = docs_q.all()
-        for doc in documentos_afetados:
-            doc.venda_id = None
+        marcar_heranca_bloqueada(vendas_pedido, 'boleto' if is_boleto else 'nf')
 
         for vv in vendas_pedido:
             if is_boleto:
@@ -6069,6 +6211,12 @@ def desvincular_documento_rapido(id, tipo_documento):
                 vv.data_vencimento = None
             else:
                 vv.caminho_nf = None
+
+        db.session.flush()
+        realocar_documentos_compartilhados(
+            documentos_afetados,
+            getattr(venda, 'empresa_id', None),
+        )
 
         db.session.commit()
         limpar_cache_dashboard()
@@ -6434,6 +6582,9 @@ def vendas_editar_massa():
                     empresa_id=empresa_id_atual(),
                 ))
 
+        if 'forma_pagamento' in campos or empresa_nova is not None:
+            db.session.flush()
+            herdar_documentos_transferencia([grupo[0] for grupo in grupos if grupo])
         db.session.commit()
         limpar_cache_dashboard()
         n_pedidos = len(grupos)

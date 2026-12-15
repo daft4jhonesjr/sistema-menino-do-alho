@@ -738,6 +738,13 @@ class Venda(db.Model):
     cliente_avulso = db.Column(db.String(100), nullable=True)
     caminho_boleto = db.Column(db.String(500), nullable=True, index=True)
     caminho_nf = db.Column(db.String(500), nullable=True)
+    # Desvínculo manual (botão X): a listagem não recoloca o arquivo da irmã.
+    heranca_nf_bloqueada = db.Column(
+        db.Boolean, nullable=False, default=False, server_default=db.text('FALSE'),
+    )
+    heranca_boleto_bloqueada = db.Column(
+        db.Boolean, nullable=False, default=False, server_default=db.text('FALSE'),
+    )
     data_vencimento = db.Column(db.Date, nullable=True, index=True)  # vencimento do boleto vinculado (extraído do PDF)
     prazo_dias = db.Column(db.Integer, nullable=True)  # prazo combinado (dias); no boleto é recalculado no vínculo
 

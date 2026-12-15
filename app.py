@@ -1797,18 +1797,22 @@ def _gravar_caminhos_documento(
     vendas = [vv for vv in (vendas or []) if vv is not None]
     if tipo_norm == 'BOLETO' and data_vencimento is None and ler_vencimento:
         data_vencimento = _vencimento_lido_do_pdf(path)
+    from services.transferencia_documentos import limpar_bloqueio_heranca
+
     gravados = 0
     for vv in vendas:
         if tipo_norm == 'BOLETO':
             if somente_se_vazio and (vv.caminho_boleto or '').strip():
                 continue
             vv.caminho_boleto = path
+            limpar_bloqueio_heranca(vv, 'BOLETO')
             if data_vencimento is not None:
                 vv.aplicar_vencimento_e_prazo(data_vencimento)
         else:
             if somente_se_vazio and (vv.caminho_nf or '').strip():
                 continue
             vv.caminho_nf = path
+            limpar_bloqueio_heranca(vv, 'NOTA_FISCAL')
         gravados += 1
     if gravados:
         coluna = 'caminho_boleto' if tipo_norm == 'BOLETO' else 'caminho_nf'
@@ -2989,6 +2993,19 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                             f"ID={_venda_extra.id} ({(_venda_extra.cliente.nome_cliente if _venda_extra.cliente else '?')}) "
                             f"via coluna {'caminho_boleto' if tipo == 'BOLETO' else 'caminho_nf'}={path_rel}"
                         )
+
+                    # Propaga o outro documento (NF ou boleto) já salvo na irmã,
+                    # reutilizando a mesma URL. Não duplica arquivo.
+                    try:
+                        from services.transferencia_documentos import herdar_documentos_transferencia
+                        _alvos_heranca = list(vendas_pedido)
+                        for _extra_heranca in _vendas_extras:
+                            _alvos_heranca.extend(_vendas_do_pedido(_extra_heranca) or [])
+                        herdar_documentos_transferencia(_alvos_heranca)
+                    except Exception:
+                        app.logger.exception(
+                            '[transferencia] Falha ao compartilhar referência de NF/boleto no vínculo automático'
+                        )
                     
                     # Sincroniza outros Documentos órfãos (mesma NF/tipo/path)
                     # para não sobrarem na fila de Recém-Chegados.
@@ -3885,6 +3902,13 @@ def _listar_documentos_recem_chegados():
                                 somente_se_vazio=True,
                                 ler_vencimento=tipo_auto == 'BOLETO',
                             )
+                            try:
+                                from services.transferencia_documentos import herdar_documentos_transferencia
+                                herdar_documentos_transferencia(_vendas_do_pedido(venda_alvo))
+                            except Exception:
+                                app.logger.exception(
+                                    '[transferencia] Falha ao compartilhar referência no auto-link do dashboard'
+                                )
                         _sincronizar_documentos_pendentes_apos_vinculo(
                             venda_alvo,
                             doc.tipo,
@@ -4037,6 +4061,13 @@ def _auto_vincular_documentos_pendentes_por_nf(user_id=None):
                     data_vencimento=doc.data_vencimento if tipo_auto == 'BOLETO' else None,
                     ler_vencimento=tipo_auto == 'BOLETO',
                 )
+                try:
+                    from services.transferencia_documentos import herdar_documentos_transferencia
+                    herdar_documentos_transferencia(_vendas_do_pedido(venda_match))
+                except Exception:
+                    app.logger.exception(
+                        '[transferencia] Falha ao compartilhar referência no vínculo por NF'
+                    )
 
             _sincronizar_documentos_pendentes_apos_vinculo(
                 venda_match,
@@ -6161,6 +6192,20 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
                 _adicionar_coluna_se_ausente('vendas', col, 'VARCHAR(500)')
             except (OperationalError, Exception):
                 db.session.rollback()
+        # Desvínculo manual de NF/boleto não pode ser desfeito pela listagem.
+        for col in ('heranca_nf_bloqueada', 'heranca_boleto_bloqueada'):
+            try:
+                _adicionar_coluna_se_ausente(
+                    'vendas', col, 'BOOLEAN NOT NULL DEFAULT FALSE',
+                )
+            except (OperationalError, Exception):
+                db.session.rollback()
+                try:
+                    _adicionar_coluna_se_ausente(
+                        'vendas', col, 'BOOLEAN DEFAULT FALSE',
+                    )
+                except (OperationalError, Exception):
+                    db.session.rollback()
         # Índice em vendas.nf para buscas por NF
         try:
             db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_vendas_nf ON vendas(nf)'))
