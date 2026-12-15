@@ -95,6 +95,7 @@ from services.perda_edicao import (
     _decimal_moeda,
     _edicao_marca_perda,
 )
+from services.totais_mes_vendas import totais_por_mes_pedidos
 from services.vencimento_boleto import (
     classificar_financeiro_pedido,
     linha_e_perda,
@@ -2420,6 +2421,10 @@ def listar_vendas():
     # ``total_geral_a_receber`` já foi calculado acima via SQL sobre o
     # universo filtrado completo (sem LIMIT da listagem).
 
+    # Faixa do mês: soma da listagem filtrada inteira, antes do corte de 40.
+    # A ordem dos pedidos não muda. PERDA não entra no valor; o lucro sim.
+    totais_por_mes = totais_por_mes_pedidos(pedidos_agrupados)
+
     page = request.args.get('page', 1, type=int) or 1
     per_page = 40
 
@@ -2468,13 +2473,14 @@ def listar_vendas():
             pedidos=pedidos_paginados,
             current_page=page,
             nfs_multiplas=nfs_multiplas,
+            totais_por_mes=totais_por_mes,
         )
         cards_html = render_template(
             '_cards_venda.html',
             pedidos=pedidos_paginados,
             nfs_multiplas=nfs_multiplas,
         )
-        return jsonify(rows=rows_html, cards=cards_html)
+        return jsonify(rows=rows_html, cards=cards_html, totais_por_mes=totais_por_mes)
 
     produto_filtro = None
     cliente_filtro = None
@@ -2891,10 +2897,13 @@ def listar_vendas():
     soma_vencidos_geral = 0.0
     if filtro_vencidos:
         blocos_vencidos, soma_vencidos_geral = montar_blocos_vencidos(pedidos_paginados)
+        for _bloco_mes in blocos_vencidos or []:
+            _bloco_mes['totais_por_mes'] = totais_por_mes_pedidos(_bloco_mes.get('pedidos') or [])
 
     return render_template(
         'vendas/listar.html',
         pedidos=pedidos_paginados,
+        totais_por_mes=totais_por_mes,
         blocos_vencidos=blocos_vencidos,
         soma_vencidos_geral=soma_vencidos_geral,
         pagination=pagination,

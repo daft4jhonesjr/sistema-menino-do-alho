@@ -4,6 +4,7 @@
    A linha é um dict com a chave ``data_venda``; não usar ``loop.previtem``. #}
 {% set estado_tabela = estado_tabela if estado_tabela is defined else namespace(ultimo_mes='') %}
 {% if pedidos %}
+{% set _nomes_meses = ['', 'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'] %}
 {% for pedido in pedidos %}
 {% set raw_data = (pedido['data_venda'] if pedido is mapping else pedido.data_venda) if pedido is defined else (venda['data_venda'] if venda is mapping else venda.data_venda) %}
 {% set str_data_venda = (raw_data | string)[:10] if raw_data else '' %}
@@ -27,9 +28,35 @@
 {% endif %}
 {% set zebra_class = row_bg_class %}
 {% set zebra_bg_class = 'bg-white dark:bg-gray-800' if loop.index % 2 == 0 else 'bg-emerald-50/30 dark:bg-emerald-900/30' %}
-{% if estado_tabela.ultimo_mes and mes_atual and mes_atual != estado_tabela.ultimo_mes %}
-<tr aria-hidden="true" class="separador-mes select-none bg-gray-200/90 dark:bg-slate-700/70 border-y border-gray-300 dark:border-slate-600">
-    <td colspan="16" class="h-3 p-0"></td>
+{# Primeira linha da página 1 e cada virada de mês. Página > 1 (scroll)
+   não abre faixa no meio do mesmo mês; o JS remonta com o total do mês. #}
+{% set _pagina_lista = current_page|default(1)|int %}
+{% set _totais_mes = totais_por_mes if totais_por_mes is defined and totais_por_mes else {} %}
+{% set _abrir_faixa = mes_atual and mes_atual != estado_tabela.ultimo_mes and (_pagina_lista == 1 or estado_tabela.ultimo_mes) %}
+{% if _abrir_faixa %}
+{% set _partes_mes = mes_atual.split('-') %}
+{% set _mes_idx = (_partes_mes[1]|int) if (_partes_mes|length > 1) else 0 %}
+{% set nome_mes = _nomes_meses[_mes_idx] if (_mes_idx >= 1 and _mes_idx <= 12) else mes_atual %}
+{% set ano_num = _partes_mes[0] if (_partes_mes|length > 1) else '' %}
+{% set _info_mes = _totais_mes.get(mes_atual) %}
+{% set total_valor_mes = _info_mes.valor if _info_mes else 0 %}
+{% set total_lucro_mes = _info_mes.lucro if _info_mes else 0 %}
+{% set total_valor_mes_fmt = _info_mes.valor_fmt if _info_mes and _info_mes.valor_fmt else 'R$ 0,00' %}
+{% set total_lucro_mes_fmt = _info_mes.lucro_fmt if _info_mes and _info_mes.lucro_fmt else 'R$ 0,00' %}
+<tr aria-hidden="true" class="separador-mes select-none bg-slate-200/90 dark:bg-slate-700/80 border-y border-slate-300 dark:border-slate-600" data-mes-ano="{{ mes_atual }}">
+    <td colspan="16" class="px-4 py-1.5">
+        <div class="faixa-mes flex flex-wrap items-center justify-between gap-4 text-xs">
+            <span class="faixa-mes-nome font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">{{ nome_mes }} / {{ ano_num }}</span>
+            <div class="faixa-mes-valores flex flex-wrap items-center gap-6">
+                <span class="faixa-mes-rotulo text-slate-600 dark:text-slate-300">
+                    Valor Total: <strong class="faixa-mes-valor font-bold text-slate-900 dark:text-white">{{ total_valor_mes_fmt }}</strong>
+                </span>
+                <span class="faixa-mes-rotulo text-slate-600 dark:text-slate-300">
+                    Lucro Total: <strong class="faixa-mes-lucro font-bold {% if total_lucro_mes >= 0 %}faixa-mes-lucro-pos text-emerald-700 dark:text-emerald-400{% else %}faixa-mes-lucro-neg text-red-600 dark:text-red-400{% endif %}">{{ total_lucro_mes_fmt }}</strong>
+                </span>
+            </div>
+        </div>
+    </td>
 </tr>
 {% endif %}
 {% if mes_atual %}
@@ -37,7 +64,7 @@
 {% endif %}
 {% set nome_cliente_limpo = (pedido.cliente_nome or '')|trim %}
 <!-- Linha de Resumo do Pedido (Expansível) -->
-<tr class="pedido-resumo cursor-pointer transition ios-draggable-item {{ row_bg_class }} {{ row_hover_class }} border-b border-gray-200 dark:border-gray-700" data-mes-ano="{{ mes_atual }}" data-id="{{ pedido_unique_id }}" data-pedido-id="{{ pedido_unique_id }}" data-venda-ids="{{ pedido.vendas|map(attribute='id')|list|tojson }}" data-lucro-total="{{ pedido.total_lucro }}" data-empresa="{{ (pedido.empresa_faturadora or 'NENHUM') | upper }}" data-empresa-faturadora="{{ (pedido.empresa_faturadora or '')|trim|upper }}" data-cliente="{{ pedido.cliente_nome or '' }}" data-cliente-nome="{{ nome_cliente_limpo }}" data-nf="{{ (pedido.nf or '')|trim if (pedido.nf or '')|trim|upper not in ['-', 'S/N', 'SN', 'N/A', 'NONE'] else '' }}" data-is-transferencia="{{ '1' if pedido.is_transferencia else '0' }}" data-caminho-boleto="{{ pedido.caminho_boleto or '' }}" data-valor-documento="{{ '%.2f'|format(pedido.valor_documento_oficial|float) if pedido.valor_documento_oficial else '' }}" data-valor-pedido="{{ '%.2f'|format((pedido.total_valor or 0)|float) }}" data-total="{{ '%.2f'|format((pedido.total_valor or 0)|float) }}">
+<tr class="pedido-resumo cursor-pointer transition ios-draggable-item {{ row_bg_class }} {{ row_hover_class }} border-b border-gray-200 dark:border-gray-700" data-mes-ano="{{ mes_atual }}" data-id="{{ pedido_unique_id }}" data-pedido-id="{{ pedido_unique_id }}" data-venda-ids="{{ pedido.vendas|map(attribute='id')|list|tojson }}" data-lucro-total="{{ pedido.total_lucro }}" data-valor-coluna="{{ '%.2f'|format((pedido.valor_coluna or 0)|float) }}" data-lucro-coluna="{{ '%.2f'|format((pedido.total_lucro or 0)|float) }}" data-empresa="{{ (pedido.empresa_faturadora or 'NENHUM') | upper }}" data-empresa-faturadora="{{ (pedido.empresa_faturadora or '')|trim|upper }}" data-cliente="{{ pedido.cliente_nome or '' }}" data-cliente-nome="{{ nome_cliente_limpo }}" data-nf="{{ (pedido.nf or '')|trim if (pedido.nf or '')|trim|upper not in ['-', 'S/N', 'SN', 'N/A', 'NONE'] else '' }}" data-is-transferencia="{{ '1' if pedido.is_transferencia else '0' }}" data-caminho-boleto="{{ pedido.caminho_boleto or '' }}" data-valor-documento="{{ '%.2f'|format(pedido.valor_documento_oficial|float) if pedido.valor_documento_oficial else '' }}" data-valor-pedido="{{ '%.2f'|format((pedido.total_valor or 0)|float) }}" data-total="{{ '%.2f'|format((pedido.total_valor or 0)|float) }}">
     <td class="px-2 py-4 text-center text-xs text-gray-400 dark:text-gray-500 font-bold celula-numero"></td>
     {# Coluna de seleção em massa. NÃO usar onclick="event.stopPropagation();"
        aqui: o ``stopPropagation`` interrompe o bubbling antes que listeners

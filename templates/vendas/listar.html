@@ -213,22 +213,76 @@
     .vendas-tbody { counter-reset: contador-vendas; }
     tr.pedido-resumo:not(.filtro-empresa-oculto) { counter-increment: contador-vendas; }
     .celula-numero::before { content: counter(contador-vendas); }
-    /* Faixa entre meses: não entra no contador, no hover nem na seleção em lote. */
+    /* Faixa do mês: nome, valor total e lucro. Não entra no contador nem na seleção. */
     tr.separador-mes {
         user-select: none;
         cursor: default;
     }
     tr.separador-mes > td {
-        height: 1rem;
-        padding: 0;
-        background-color: #cbd5e1;
-        border-top: 1px solid #94a3b8;
-        border-bottom: 1px solid #94a3b8;
+        height: auto;
+        padding: 0.375rem 1rem;
+        white-space: normal;
+        background-color: rgb(226 232 240 / 0.9);
+        border-top: 1px solid #cbd5e1;
+        border-bottom: 1px solid #cbd5e1;
     }
     .dark tr.separador-mes > td {
-        background-color: #475569;
-        border-top-color: #64748b;
-        border-bottom-color: #64748b;
+        background-color: rgb(51 65 85 / 0.8);
+        border-top-color: #475569;
+        border-bottom-color: #475569;
+    }
+    tr.separador-mes .faixa-mes {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        font-size: 0.75rem;
+        line-height: 1rem;
+    }
+    tr.separador-mes .faixa-mes-nome {
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: #334155;
+    }
+    .dark tr.separador-mes .faixa-mes-nome {
+        color: #e2e8f0;
+    }
+    tr.separador-mes .faixa-mes-valores {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        column-gap: 1.5rem;
+        row-gap: 0.25rem;
+    }
+    tr.separador-mes .faixa-mes-rotulo {
+        font-weight: 400;
+        color: #475569;
+    }
+    .dark tr.separador-mes .faixa-mes-rotulo {
+        color: #cbd5e1;
+    }
+    tr.separador-mes .faixa-mes-valor {
+        font-weight: 700;
+        color: #0f172a;
+    }
+    .dark tr.separador-mes .faixa-mes-valor {
+        color: #fff;
+    }
+    tr.separador-mes .faixa-mes-lucro-pos {
+        font-weight: 700;
+        color: #047857;
+    }
+    .dark tr.separador-mes .faixa-mes-lucro-pos {
+        color: #34d399;
+    }
+    tr.separador-mes .faixa-mes-lucro-neg {
+        font-weight: 700;
+        color: #dc2626;
+    }
+    .dark tr.separador-mes .faixa-mes-lucro-neg {
+        color: #f87171;
     }
     .badge-situacao-toggle:hover { opacity: 0.9; }
     .badge-status-transition {
@@ -1573,7 +1627,7 @@
                         <th class="px-3 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider min-w-[180px] whitespace-nowrap">AÇÕES</th>
                     </tr>
                 </thead>
-                <tbody id="vendas-tbody" class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
+                <tbody id="vendas-tbody" class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700" data-totais-mes='{{ (totais_por_mes or {})|tojson }}'>
                     {% if pedidos %}
                         {% set current_page = pagination.page if pagination else 1 %}
                         {% set estado_tabela = namespace(ultimo_mes='') %}
@@ -5346,6 +5400,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <!-- Separador visual entre meses na tabela de vendas -->
 <script>
+window.TOTAIS_POR_MES = {{ (totais_por_mes or {})|tojson }};
+var NOMES_MESES_VENDA = ['', 'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+
 function _mesAnoLinhaVenda(tr) {
     var mes = tr.getAttribute('data-mes-ano');
     if (mes) return mes;
@@ -5355,24 +5412,143 @@ function _mesAnoLinhaVenda(tr) {
     return encontrado ? (encontrado[3] + '-' + encontrado[2]) : '';
 }
 
-function _criarSeparadorMes(tbody) {
+function _formatarMoedaBr(valor) {
+    var num = Number(valor);
+    if (!isFinite(num)) num = 0;
+    var negativo = num < 0;
+    var partes = Math.abs(num).toFixed(2).split('.');
+    var inteiro = partes[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    var texto = 'R$ ' + inteiro + ',' + partes[1];
+    return negativo ? ('-' + texto) : texto;
+}
+
+function _rotuloMesVenda(chave) {
+    var partes = String(chave || '').split('-');
+    if (partes.length < 2) return chave || '';
+    var indice = parseInt(partes[1], 10);
+    var nome = (indice >= 1 && indice <= 12) ? NOMES_MESES_VENDA[indice] : partes[1];
+    return nome + ' / ' + partes[0];
+}
+
+function _lerMapaTotaisMes(tbody) {
+    if (tbody) {
+        var bruto = tbody.getAttribute('data-totais-mes');
+        if (bruto) {
+            try {
+                var parsed = JSON.parse(bruto);
+                if (parsed && typeof parsed === 'object') return parsed;
+            } catch (e) { /* usa o mapa da página */ }
+        }
+    }
+    return window.TOTAIS_POR_MES || {};
+}
+
+function _somarMesVisivel(tbody, mes) {
+    var valor = 0;
+    var lucro = 0;
+    var linhas = tbody.querySelectorAll('tr.pedido-resumo');
+    for (var i = 0; i < linhas.length; i++) {
+        var tr = linhas[i];
+        if (tr.classList.contains('filtro-empresa-oculto')) continue;
+        if (_mesAnoLinhaVenda(tr) !== mes) continue;
+        valor += parseFloat(tr.getAttribute('data-valor-coluna') || '0') || 0;
+        lucro += parseFloat(tr.getAttribute('data-lucro-coluna') || tr.getAttribute('data-lucro-total') || '0') || 0;
+    }
+    return {
+        valor: Math.round(valor * 100) / 100,
+        lucro: Math.round(lucro * 100) / 100
+    };
+}
+
+function _mesTemLinhaOculta(tbody, mes) {
+    var linhas = tbody.querySelectorAll('tr.pedido-resumo.filtro-empresa-oculto');
+    for (var i = 0; i < linhas.length; i++) {
+        if (_mesAnoLinhaVenda(linhas[i]) === mes) return true;
+    }
+    return false;
+}
+
+function _totaisDoMes(tbody, mes) {
+    if (_mesTemLinhaOculta(tbody, mes)) {
+        var soma = _somarMesVisivel(tbody, mes);
+        return {
+            valor: soma.valor,
+            lucro: soma.lucro,
+            valor_fmt: _formatarMoedaBr(soma.valor),
+            lucro_fmt: _formatarMoedaBr(soma.lucro)
+        };
+    }
+    var info = _lerMapaTotaisMes(tbody)[mes];
+    if (info) return info;
+    var fallback = _somarMesVisivel(tbody, mes);
+    return {
+        valor: fallback.valor,
+        lucro: fallback.lucro,
+        valor_fmt: _formatarMoedaBr(fallback.valor),
+        lucro_fmt: _formatarMoedaBr(fallback.lucro)
+    };
+}
+
+function _criarSeparadorMes(tbody, mesChave) {
     var tabela = tbody && tbody.closest ? tbody.closest('table') : null;
     var colunas = 16;
     if (tabela) {
         var ths = tabela.querySelectorAll('thead th');
         if (ths.length) colunas = ths.length;
     }
+    var info = _totaisDoMes(tbody, mesChave);
+    var lucro = Number(info.lucro);
+    if (!isFinite(lucro)) lucro = 0;
     var tr = document.createElement('tr');
     tr.setAttribute('aria-hidden', 'true');
-    tr.className = 'separador-mes select-none';
+    tr.className = 'separador-mes select-none bg-slate-200/90 dark:bg-slate-700/80 border-y border-slate-300 dark:border-slate-600';
+    tr.setAttribute('data-mes-ano', mesChave || '');
     var td = document.createElement('td');
     td.colSpan = colunas;
-    td.className = 'h-4 p-0 bg-slate-300 dark:bg-slate-600 border-y border-slate-400 dark:border-slate-500';
+    td.className = 'px-4 py-1.5';
+
+    var faixa = document.createElement('div');
+    faixa.className = 'faixa-mes flex flex-wrap items-center justify-between gap-4 text-xs';
+
+    var nome = document.createElement('span');
+    nome.className = 'faixa-mes-nome font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200';
+    nome.textContent = info.nome || _rotuloMesVenda(mesChave);
+
+    var valores = document.createElement('div');
+    valores.className = 'faixa-mes-valores flex flex-wrap items-center gap-6';
+
+    function _rotuloValor(titulo, texto, classeForte) {
+        var span = document.createElement('span');
+        span.className = 'faixa-mes-rotulo text-slate-600 dark:text-slate-300';
+        span.appendChild(document.createTextNode(titulo + ' '));
+        var forte = document.createElement('strong');
+        forte.className = classeForte;
+        forte.textContent = texto;
+        span.appendChild(forte);
+        return span;
+    }
+
+    valores.appendChild(_rotuloValor(
+        'Valor Total:',
+        info.valor_fmt || _formatarMoedaBr(info.valor || 0),
+        'faixa-mes-valor font-bold text-slate-900 dark:text-white'
+    ));
+    valores.appendChild(_rotuloValor(
+        'Lucro Total:',
+        info.lucro_fmt || _formatarMoedaBr(lucro),
+        'faixa-mes-lucro font-bold ' + (lucro >= 0
+            ? 'faixa-mes-lucro-pos text-emerald-700 dark:text-emerald-400'
+            : 'faixa-mes-lucro-neg text-red-600 dark:text-red-400')
+    ));
+
+    faixa.appendChild(nome);
+    faixa.appendChild(valores);
+    td.appendChild(faixa);
     tr.appendChild(td);
     return tr;
 }
 
-/* Recoloca a faixa cinza entre pedidos visíveis de meses diferentes.
+/* Recoloca a faixa no topo de cada mês visível, com valor e lucro.
    Ignora checkbox, accordion e linhas ocultas pelo filtro de empresa. */
 function aplicarSeparadoresMesVendas(raiz) {
     var tbodies;
@@ -5392,17 +5568,19 @@ function aplicarSeparadoresMesVendas(raiz) {
                 && el.classList.contains('pedido-resumo')
                 && !el.classList.contains('filtro-empresa-oculto');
         });
-        var mesAnterior = null;
+        var mesAnterior = '';
         for (var i = 0; i < linhas.length; i++) {
             var mes = _mesAnoLinhaVenda(linhas[i]);
-            if (i > 0 && mes !== mesAnterior) {
-                linhas[i].parentNode.insertBefore(_criarSeparadorMes(tbody), linhas[i]);
+            if (!mes) continue;
+            if (mes !== mesAnterior) {
+                linhas[i].parentNode.insertBefore(_criarSeparadorMes(tbody, mes), linhas[i]);
             }
             mesAnterior = mes;
         }
     });
 }
 window.aplicarSeparadoresMesVendas = aplicarSeparadoresMesVendas;
+aplicarSeparadoresMesVendas();
 </script>
 
 <!-- Script de Paginação Scroll Infinito -->
@@ -5473,6 +5651,11 @@ window.aplicarSeparadoresMesVendas = aplicarSeparadoresMesVendas;
 
             if (typeof window._refreshVendasDnD === 'function') {
                 window._refreshVendasDnD();
+            }
+
+            if (data && data.totais_por_mes) {
+                window.TOTAIS_POR_MES = data.totais_por_mes;
+                tbody.setAttribute('data-totais-mes', JSON.stringify(data.totais_por_mes));
             }
 
             if (typeof window.aplicarSeparadoresMesVendas === 'function') {

@@ -54,8 +54,8 @@
                         <th class="px-3 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider min-w-[180px] whitespace-nowrap">Ações</th>
                     </tr>
                 </thead>
-                <tbody class="vendas-tbody bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                    {% with pedidos=bloco.pedidos, estado_tabela=namespace(ultimo_mes='') %}
+                <tbody class="vendas-tbody bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700" data-totais-mes='{{ (bloco.totais_por_mes or {})|tojson }}'>
+                    {% with pedidos=bloco.pedidos, estado_tabela=namespace(ultimo_mes=''), totais_por_mes=bloco.totais_por_mes %}
                     {% include '_linhas_venda.html' %}
                     {% endwith %}
                 </tbody>
