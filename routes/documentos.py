@@ -16,6 +16,7 @@ Rotas extraídas do legado ``app.py`` (Fase 3 da refatoração):
     * GET  /admin/arquivos                       admin_arquivos
     * POST /arquivos/upload_massa                upload_massa_arquivos
     * POST /admin/arquivos/deletar_massa         admin_arquivos_deletar_massa
+    * POST /admin/arquivos/desvincular-massa     admin_arquivos_desvincular_massa
     * GET/POST /admin/reprocessar-vencimentos    admin_reprocessar_vencimentos (master)
     * POST /documento/<id>/vincular              vincular_documento_venda
     * POST /api/documentos/<id>/editar           editar_documento
@@ -57,7 +58,7 @@ from flask import (
     Blueprint, render_template, request, redirect, url_for,
     flash, jsonify, send_file, current_app, Response,
 )
-from flask_login import current_user
+from flask_login import current_user, login_required
 from flask_wtf.csrf import generate_csrf
 from sqlalchemy import or_
 from sqlalchemy.orm import joinedload, contains_eager
@@ -1660,6 +1661,127 @@ def admin_arquivos_deletar_massa():
         db.session.rollback()
         current_app.logger.error(f"Erro ao deletar documentos em massa: {e}")
         flash('Erro ao excluir documentos. Tente novamente.', 'error')
+    return redirect(url_for('documentos.admin_arquivos'))
+
+
+@documentos_bp.route('/admin/arquivos/desvincular-massa', methods=['POST'])
+@login_required
+def admin_arquivos_desvincular_massa():
+    """Tira o vínculo dos documentos selecionados sem apagar o PDF.
+
+    ``venda_id`` volta a nulo para a fila de Recém-Chegados. Se o caminho da
+    venda aponta para o arquivo, o campo é limpo. Se a venda ficar sem
+    nenhum documento, ``caminho_nf`` e ``caminho_boleto`` são limpos.
+    """
+    if not _e_admin_tenant():
+        flash('Acesso negado. Apenas administradores podem gerenciar arquivos.', 'error')
+        return redirect(url_for('dashboard.dashboard'))
+
+    payload = request.get_json(silent=True) or {}
+    ids_raw = (
+        request.form.getlist('documento_ids')
+        or request.form.getlist('documento_ids[]')
+        or request.form.getlist('ids')
+        or request.form.getlist('ids[]')
+        or payload.get('documento_ids')
+        or payload.get('ids')
+        or []
+    )
+    if not ids_raw:
+        flash('Nenhum arquivo selecionado.', 'warning')
+        return redirect(url_for('documentos.admin_arquivos'))
+    try:
+        ids = list({int(x) for x in ids_raw if x is not None and str(x).strip()})
+    except (TypeError, ValueError):
+        flash('IDs inválidos.', 'error')
+        return redirect(url_for('documentos.admin_arquivos'))
+    if not ids:
+        flash('Nenhum arquivo selecionado.', 'warning')
+        return redirect(url_for('documentos.admin_arquivos'))
+
+    try:
+        from app import _caminho_venda_casa_com_paths, _paths_do_documento, registrar_log
+
+        docs = (
+            query_documentos_tenant()
+            .filter(Documento.id.in_(ids))
+            .order_by(Documento.id.asc())
+            .all()
+        )
+        vendas_cache = {}
+        logs = []
+        devolvidos = 0
+        for doc in docs:
+            venda_id_anterior = doc.venda_id
+            doc.venda_id = None
+            venda = None
+            if venda_id_anterior:
+                venda = vendas_cache.get(venda_id_anterior)
+                if venda is None and venda_id_anterior not in vendas_cache:
+                    venda = (
+                        query_tenant(Venda)
+                        .options(joinedload(Venda.cliente))
+                        .filter_by(id=venda_id_anterior)
+                        .first()
+                    )
+                    vendas_cache[venda_id_anterior] = venda
+                else:
+                    venda = vendas_cache.get(venda_id_anterior)
+            if venda is not None:
+                paths = _paths_do_documento(doc)
+                limpou_nf = False
+                limpou_boleto = False
+                if _caminho_venda_casa_com_paths(venda.caminho_nf, paths):
+                    venda.caminho_nf = None
+                    limpou_nf = True
+                if _caminho_venda_casa_com_paths(venda.caminho_boleto, paths):
+                    venda.caminho_boleto = None
+                    venda.data_vencimento = None
+                    limpou_boleto = True
+                db.session.flush()
+                restantes = query_documentos_tenant().filter(
+                    Documento.venda_id == venda.id,
+                ).count()
+                if restantes == 0:
+                    venda.caminho_nf = None
+                    venda.caminho_boleto = None
+                    venda.data_vencimento = None
+                    limpou_nf = True
+                    limpou_boleto = True
+                if limpou_nf:
+                    marcar_heranca_bloqueada([venda], 'nf')
+                if limpou_boleto:
+                    marcar_heranca_bloqueada([venda], 'boleto')
+            nome_cliente = '—'
+            if venda is not None and venda.cliente and (venda.cliente.nome_cliente or '').strip():
+                nome_cliente = venda.cliente.nome_cliente.strip()
+            if venda_id_anterior:
+                logs.append(
+                    f"Desvinculou documento #{doc.id} (NF: {doc.numero_nf or 'S/N'}) "
+                    f"da Venda #{venda_id_anterior} (Cliente: {nome_cliente})."
+                )
+                devolvidos += 1
+            else:
+                logs.append(
+                    f"Desvinculou documento #{doc.id} (NF: {doc.numero_nf or 'S/N'}). "
+                    f"Já estava sem venda."
+                )
+        db.session.commit()
+        limpar_cache_dashboard()
+        for descricao in logs:
+            registrar_log('DESVINCULAR', 'DOCUMENTOS', descricao)
+        if devolvidos:
+            flash(
+                f'{devolvidos} documento(s) desvinculado(s) e devolvido(s) à fila '
+                f'de Documentos Recém-Chegados. Os PDFs não foram apagados.',
+                'success',
+            )
+        else:
+            flash('Nenhum dos documentos selecionados estava vinculado a uma venda.', 'warning')
+    except Exception as e:
+        db.session.rollback()
+        current_app.logger.error(f"Erro ao desvincular documentos em massa: {e}")
+        flash('Erro ao desvincular documentos. Tente novamente.', 'error')
     return redirect(url_for('documentos.admin_arquivos'))
 
 

@@ -3618,6 +3618,35 @@ def _escopo_empresa_query_venda(q, eid):
     return q.filter(or_(Venda.empresa_id == eid, Venda.empresa_id.is_(None)))
 
 
+def _venda_nf_vazia_para_propagacao(venda) -> bool:
+    """True se a venda não tem NF utilizável (vazio, ``S/N`` ou ``-``).
+
+    Depois da normalização, ``S/N`` e ``-`` viram string vazia. Uma venda
+    nessas condições não pode puxar outros documentos em lote.
+    """
+    if venda is None:
+        return True
+    bruto = (getattr(venda, 'nf', None) or '').strip()
+    if bruto.upper() in ('', 'S/N', 'SN', '-', 'N/A', 'NA'):
+        return True
+    norm = _normalizar_nf(bruto)
+    return norm in ('', '0', 'S/N')
+
+
+def _venda_bloqueada_para_propagacao(venda, documento) -> bool:
+    """Impede propagação para venda sem NF ou com raiz de CNPJ divergente.
+
+    Só bloqueia o CNPJ quando documento e cliente têm raiz válida e diferente.
+    Sem CNPJ em um dos lados, a NF da venda continua sendo o critério.
+    """
+    if _venda_nf_vazia_para_propagacao(venda):
+        return True
+    ok_cnpj, _msg = cnpj_documento_compativel_com_venda(
+        getattr(documento, 'cnpj', None), venda,
+    )
+    return not ok_cnpj
+
+
 def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id_fallback=None):
     """Localiza venda que já referencia o arquivo ou já tem o mesmo tipo vinculado à NF.
 
@@ -3645,10 +3674,16 @@ def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id
             if getattr(v, 'empresa_id', None) in (None, eid)
         ]
 
-    # 1) Match por caminho/URL nas vendas em cache
+    def _pode_puxar(venda_cand):
+        if _venda_bloqueada_para_propagacao(venda_cand, doc):
+            return False
+        return True
+
+    # 1) Match por caminho/URL nas vendas em cache.
+    # Venda sem NF (S/N, '-') ou com CNPJ divergente não puxa o documento.
     if paths:
         for v in candidatas:
-            if _caminho_venda_casa_com_paths(getattr(v, campo, None), paths):
+            if _caminho_venda_casa_com_paths(getattr(v, campo, None), paths) and _pode_puxar(v):
                 return v
 
         # Fallback DB: exact + trim (vende com espaços / URL sem query)
@@ -3657,17 +3692,17 @@ def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id
         q = Venda.query.filter(col.isnot(None), col != '')
         q = _escopo_empresa_query_venda(q, eid)
         # Preferir match SQL exato; depois varrer candidatos com caminho preenchido
-        v_path = q.filter(col.in_(lista)).first()
-        if v_path:
-            return v_path
+        for v_path in q.filter(col.in_(lista)).limit(20).all():
+            if _pode_puxar(v_path):
+                return v_path
         try:
-            v_trim = q.filter(func.trim(col).in_(lista)).first()
-            if v_trim:
-                return v_trim
+            for v_trim in q.filter(func.trim(col).in_(lista)).limit(20).all():
+                if _pode_puxar(v_trim):
+                    return v_trim
         except Exception:
             db.session.rollback()
         for v in q.limit(8000).all():
-            if _caminho_venda_casa_com_paths(getattr(v, campo, None), paths):
+            if _caminho_venda_casa_com_paths(getattr(v, campo, None), paths) and _pode_puxar(v):
                 return v
 
     # 2) Mesma NF + caminho do tipo já preenchido + mesma faturadora.
@@ -3705,6 +3740,7 @@ def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id
             _nf_match(nf_doc, _normalizar_nf(str(v.nf or '')))
             and _aceita_faturadora(v, chaves_nf)
             and _aceita_cnpj(v)
+            and _pode_puxar(v)
         ):
             return v
 
@@ -3726,7 +3762,7 @@ def _buscar_venda_que_ja_usa_documento(doc, vendas_com_nf_cache=None, empresa_id
             chaves_nf.add(normalizar_empresa_faturadora(getattr(v, 'empresa_faturadora', None)))
             encontradas.append(v)
     for v in encontradas:
-        if _aceita_faturadora(v, chaves_nf) and _aceita_cnpj(v):
+        if _aceita_faturadora(v, chaves_nf) and _aceita_cnpj(v) and _pode_puxar(v):
             return v
     return None
 
@@ -3760,11 +3796,22 @@ def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numer
     mesma raiz do CNPJ do cliente da venda. Sem emitente identificado e com
     a NF em faturadoras diferentes, o órfão permanece na fila.
 
+    Venda com NF vazia, ``S/N`` ou ``-`` não puxa nenhum pendente. Raiz de
+    CNPJ divergente bloqueia também o match pelo arquivo.
+
     Deve ser chamado sempre que ``venda.caminho_nf`` ou ``venda.caminho_boleto``
     for preenchido (vínculo manual, upload, clone, auto-link), **antes** do
     ``db.session.commit()``. Não altera caminhos da venda — só a FK dos docs.
     """
     if venda is None or getattr(venda, 'id', None) is None:
+        return 0
+    if _venda_nf_vazia_para_propagacao(venda):
+        app.logger.info(
+            "[vinculo-nf] Venda %s sem NF utilizável (valor %r) — "
+            "nenhum documento pendente será puxado.",
+            venda.id,
+            getattr(venda, 'nf', None),
+        )
         return 0
     tipos = _tipos_documento_equivalentes(tipo)
     eid = getattr(venda, 'empresa_id', None)
@@ -3796,8 +3843,15 @@ def _sincronizar_documentos_pendentes_apos_vinculo(venda, tipo, path=None, numer
     for doc in q.all():
         match = False
         if path_set and _caminho_venda_casa_com_paths(path, _paths_do_documento(doc)):
-            # Mesmo arquivo já gravado na venda: reconcilia a FK sem revalidar
-            # CNPJ (o vínculo do path já foi decidido pelo fluxo que chamou).
+            ok_cnpj_path, msg_cnpj_path = cnpj_documento_compativel_com_venda(
+                getattr(doc, 'cnpj', None), venda,
+            )
+            if not ok_cnpj_path:
+                app.logger.warning(
+                    "[vinculo-cnpj] Doc %s não sincronizado com a venda %s pelo arquivo: %s",
+                    doc.id, venda.id, msg_cnpj_path,
+                )
+                continue
             match = True
         elif nf_ref:
             nf_doc = _nf_do_documento(doc)
