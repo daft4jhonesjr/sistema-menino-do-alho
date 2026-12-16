@@ -10853,9 +10853,26 @@ function enviarPedidoWhatsApp(elemento) {
         el.addEventListener('click', hideModal);
     });
 
+    function temaSwal() {
+        return window._swalInboxTheme ? window._swalInboxTheme() : {
+            background: '#1e293b', color: '#f8fafc', confirmButtonColor: '#10b981'
+        };
+    }
+
+    function mostrarErroVinculo(msg) {
+        if (typeof Swal !== 'undefined') {
+            Swal.fire(Object.assign(temaSwal(), {
+                icon: 'error', title: 'Não foi possível vincular', text: msg
+            }));
+        } else if (typeof showToast === 'function') {
+            showToast(msg, 'error');
+        } else {
+            alert(msg);
+        }
+    }
+
     // ── Submit ─────────────────────────────────────────────────────────────
-    form.addEventListener('submit', function(e) {
-        e.preventDefault();
+    function enviarVinculo(forcar) {
         var vendaId = hiddenVendaId ? hiddenVendaId.value : '';
         if (!vendaId) {
             if (typeof showToast === 'function') {
@@ -10881,12 +10898,15 @@ function enviarPedidoWhatsApp(elemento) {
             headers['X-CSRF-Token'] = csrf;
         }
 
+        var corpo = { venda_id: vendaId };
+        if (forcar) corpo.forcar_divergencia = true;
+
         fetch('/documento/' + docId + '/vincular', {
             method: 'POST',
             headers: headers,
-            body: JSON.stringify({ venda_id: vendaId })
+            body: JSON.stringify(corpo)
         })
-            .then(function(r) { return r.json().then(function(data) { return { ok: r.ok, data: data }; }); })
+            .then(function(r) { return r.json().then(function(data) { return { ok: r.ok, status: r.status, data: data }; }); })
             .then(function(resp) {
                 var data = resp.data || {};
                 if (resp.ok && (data.ok || data.sucesso)) {
@@ -10895,9 +10915,7 @@ function enviarPedidoWhatsApp(elemento) {
                     if (card) card.remove();
                     var okMsg = data.mensagem || 'Documento vinculado com sucesso.';
                     if (typeof Swal !== 'undefined') {
-                        Swal.fire(Object.assign(window._swalInboxTheme ? window._swalInboxTheme() : {
-                            background: '#1e293b', color: '#f8fafc', confirmButtonColor: '#10b981'
-                        }, { icon: 'success', title: 'Vinculado!', text: okMsg }));
+                        Swal.fire(Object.assign(temaSwal(), { icon: 'success', title: 'Vinculado!', text: okMsg }));
                     } else if (typeof showToast === 'function') {
                         showToast(okMsg, 'success');
                     } else {
@@ -10905,30 +10923,44 @@ function enviarPedidoWhatsApp(elemento) {
                     }
                     verificarSelecaoMassa();
                     garantirEmptyStateDocumentos();
-                } else {
-                    var msg = data.mensagem || data.error || 'Erro ao vincular documento.';
-                    if (typeof Swal !== 'undefined') {
-                        Swal.fire(Object.assign(window._swalInboxTheme ? window._swalInboxTheme() : {
-                            background: '#1e293b', color: '#f8fafc', confirmButtonColor: '#10b981'
-                        }, { icon: 'error', title: 'Não foi possível vincular', text: msg }));
-                    } else if (typeof showToast === 'function') {
-                        showToast(msg, 'error');
-                    } else {
-                        alert(msg);
-                    }
+                    return;
                 }
+                var msg = data.mensagem || data.error || 'Erro ao vincular documento.';
+                if (data.divergencia_cnpj && !forcar) {
+                    if (typeof Swal !== 'undefined') {
+                        Swal.fire(Object.assign(temaSwal(), {
+                            icon: 'warning',
+                            title: 'CNPJ divergente',
+                            text: msg,
+                            showCancelButton: true,
+                            confirmButtonText: 'Forçar vínculo',
+                            cancelButtonText: 'Cancelar'
+                        })).then(function(result) {
+                            if (result.isConfirmed) enviarVinculo(true);
+                        });
+                    } else if (window.confirm(msg)) {
+                        enviarVinculo(true);
+                    }
+                    return;
+                }
+                mostrarErroVinculo(msg);
             })
             .catch(function() {
                 if (typeof Swal !== 'undefined') {
-                    Swal.fire(Object.assign(window._swalInboxTheme ? window._swalInboxTheme() : {
-                        background: '#1e293b', color: '#f8fafc', confirmButtonColor: '#10b981'
-                    }, { icon: 'error', title: 'Erro', text: 'Erro de comunicação ao vincular documento.' }));
+                    Swal.fire(Object.assign(temaSwal(), {
+                        icon: 'error', title: 'Erro', text: 'Erro de comunicação ao vincular documento.'
+                    }));
                 } else if (typeof showToast === 'function') {
                     showToast('Erro de comunicação ao vincular documento.', 'error');
                 } else {
                     alert('Erro de comunicação ao vincular documento.');
                 }
             });
+    }
+
+    form.addEventListener('submit', function(e) {
+        e.preventDefault();
+        enviarVinculo(false);
     });
 })();
 

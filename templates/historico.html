@@ -9,6 +9,7 @@
   'PRODUTOS': 'bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-300',
   'USUARIOS': 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300',
   'BACKUP':   'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/40 dark:text-cyan-300',
+  'DOCUMENTOS': 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300',
 } %}
 {% set acao_cores = {
   'CRIAR':    'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300',
@@ -19,6 +20,9 @@
   'ATIVAR':   'bg-lime-100 text-lime-800 dark:bg-lime-900/40 dark:text-lime-300',
   'BACKUP':   'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/40 dark:text-cyan-300',
   'WHATSAPP': 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300',
+  'VINCULAR': 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300',
+  'DESVINCULAR': 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300',
+  'AUTO_VINCULO': 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
 } %}
 {% set acao_icones = {
   'CRIAR':    '＋',
@@ -29,6 +33,9 @@
   'ATIVAR':   '⊙',
   'BACKUP':   '⬇',
   'WHATSAPP': '✉',
+  'VINCULAR': '⤷',
+  'DESVINCULAR': '⤶',
+  'AUTO_VINCULO': '⚡',
 } %}
 <div class="w-full px-4 sm:px-6 lg:px-8 py-6">
 
@@ -52,6 +59,13 @@
   <!-- Filtros -->
   <form id="form-filtros-historico" method="GET" action="{{ url_for('historico_atividades') }}"
         class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm p-4 mb-6">
+    <div class="mb-3">
+      <label for="filtro-busca" class="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-1">Busca na descrição</label>
+      <input type="search" id="filtro-busca" name="q" value="{{ busca_filtro or '' }}"
+             placeholder="Ex.: 2473, 13070, GADELHA, RIBEIRO"
+             class="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm px-3 py-2 focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
+             autocomplete="off">
+    </div>
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
 
       <!-- Módulo -->
@@ -60,7 +74,7 @@
         <select id="filtro-modulo" name="modulo"
                 class="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm px-3 py-2 focus:ring-2 focus:ring-emerald-500 focus:border-transparent">
           <option value="">Todos</option>
-          {% for m in ['VENDAS', 'CLIENTES', 'PRODUTOS', 'USUARIOS', 'BACKUP'] %}
+          {% for m in ['VENDAS', 'CLIENTES', 'PRODUTOS', 'USUARIOS', 'DOCUMENTOS', 'BACKUP'] %}
           <option value="{{ m }}" {% if modulo_filtro == m %}selected{% endif %}>{{ m }}</option>
           {% endfor %}
         </select>
@@ -72,7 +86,7 @@
         <select id="filtro-acao" name="acao"
                 class="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm px-3 py-2 focus:ring-2 focus:ring-emerald-500 focus:border-transparent">
           <option value="">Todas</option>
-          {% for a in ['CRIAR', 'EDITAR', 'EXCLUIR', 'PAGAR', 'INATIVAR', 'ATIVAR', 'BACKUP', 'WHATSAPP'] %}
+          {% for a in ['CRIAR', 'EDITAR', 'EXCLUIR', 'PAGAR', 'INATIVAR', 'ATIVAR', 'VINCULAR', 'DESVINCULAR', 'AUTO_VINCULO', 'BACKUP', 'WHATSAPP'] %}
           <option value="{{ a }}" {% if acao_filtro == a %}selected{% endif %}>{{ a }}</option>
           {% endfor %}
         </select>
@@ -263,14 +277,14 @@
     </p>
     <div class="flex items-center gap-1">
       {% if pagina > 1 %}
-      <a href="{{ url_for('historico_atividades', pagina=pagina-1, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro) }}"
+      <a href="{{ url_for('historico_atividades', pagina=pagina-1, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro, q=busca_filtro) }}"
          class="px-3 py-1.5 rounded-lg text-sm font-medium bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
         ← Anterior
       </a>
       {% endif %}
 
       {% for p in range([1, pagina-2]|max, [total_paginas+1, pagina+3]|min) %}
-      <a href="{{ url_for('historico_atividades', pagina=p, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro) }}"
+      <a href="{{ url_for('historico_atividades', pagina=p, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro, q=busca_filtro) }}"
          class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors
                 {% if p == pagina %}
                   bg-emerald-600 text-white border border-emerald-600
@@ -282,7 +296,7 @@
       {% endfor %}
 
       {% if pagina < total_paginas %}
-      <a href="{{ url_for('historico_atividades', pagina=pagina+1, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro) }}"
+      <a href="{{ url_for('historico_atividades', pagina=pagina+1, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro, q=busca_filtro) }}"
          class="px-3 py-1.5 rounded-lg text-sm font-medium bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
         Próxima →
       </a>
@@ -327,9 +341,11 @@
         const modulo = document.getElementById('filtro-modulo');
         const acao = document.getElementById('filtro-acao');
         const usuario = document.getElementById('filtro-usuario');
+        const busca = document.getElementById('filtro-busca');
         if (modulo) modulo.value = '';
         if (acao) acao.value = '';
         if (usuario) usuario.value = '';
+        if (busca) busca.value = '';
 
         const form = document.getElementById('form-filtros-historico');
         if (form) form.submit();

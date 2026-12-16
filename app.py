@@ -2321,6 +2321,55 @@ def _documento_precisa_reextrair(doc, tipo):
 from services.concorrencia import _doc_processing_lock  # noqa: E402
 
 
+def _registrar_log_auto_vinculo(documento, venda) -> None:
+    """Grava AUTO_VINCULO no Histórico, atribuído ao DONO do tenant da venda.
+
+    ``/historico`` só lista logs cujo ``usuario_id`` pertence à empresa da
+    sessão. O bot não tem login, então o registro usa o DONO daquele
+    ``empresa_id``. Falha de log não desfaz o vínculo já commitado.
+    """
+    try:
+        empresa_id = getattr(venda, 'empresa_id', None) or getattr(documento, 'empresa_id', None)
+        if not empresa_id:
+            app.logger.warning(
+                "[auto-vinculo] Documento #%s sem empresa_id — log não gravado.",
+                getattr(documento, 'id', None),
+            )
+            return
+        dono = (
+            Usuario.query.filter(
+                Usuario.empresa_id == empresa_id,
+                Usuario.perfil == PERFIL_DONO,
+            )
+            .order_by(Usuario.id.asc())
+            .first()
+        )
+        if dono is None:
+            app.logger.warning(
+                "[auto-vinculo] Empresa %s sem usuário DONO — log do documento #%s não gravado.",
+                empresa_id,
+                getattr(documento, 'id', None),
+            )
+            return
+        cliente = getattr(venda, 'cliente', None)
+        nome_cliente = (getattr(cliente, 'nome_cliente', None) or '').strip() or '—'
+        nf = (getattr(documento, 'numero_nf', None) or '').strip() or 'S/N'
+        log = LogAtividade(
+            usuario_id=dono.id,
+            acao='AUTO_VINCULO',
+            modulo='DOCUMENTOS',
+            descricao=(
+                f"Auto-vínculo (Bot): Documento #{documento.id} (NF: {nf}) "
+                f"vinculado à Venda #{venda.id} (Cliente: {nome_cliente})."
+            ),
+        )
+        db.session.add(log)
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        app.logger.warning("[auto-vinculo] Falha ao gravar log_atividades: %s", exc)
+
+
 def _processar_documentos_pendentes(capturar_logs_memoria=False, user_id_forcado=None):
     """Verifica as pastas de documentos e processa novos arquivos PDF que ainda não foram registrados.
     
@@ -3025,6 +3074,7 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                         _log_detalhado(f"  - Venda.caminho_boleto = {venda_match.caminho_boleto if tipo == 'BOLETO' else 'N/A'}")
                         _log_detalhado(f"  - Venda.caminho_nf = {venda_match.caminho_nf if tipo == 'NOTA_FISCAL' else 'N/A'}")
                         db.session.commit()
+                        _registrar_log_auto_vinculo(documento, venda_match)
                         _log_detalhado(f"DEBUG: ✅ COMMIT EXECUTADO COM SUCESSO: NF {nf_doc} vinculada à Venda {venda_id} (Cliente: {cliente_nome})")
                         if documento.url_arquivo and os.path.exists(caminho_completo):
                             try:
@@ -3220,6 +3270,7 @@ def _processar_documentos_pendentes_impl(capturar_logs_memoria=False, user_id_fo
                     numero_nf=nf_doc_raw or venda_p2.nf,
                 )
                 db.session.commit()
+                _registrar_log_auto_vinculo(doc_pendente, venda_p2)
                 resultado['vinculos_novos'] += 1
                 resultado['mensagens'].append(
                     f"✅ [P2] Doc ID {doc_pendente.id} (NF {nf_doc_raw}) vinculado à venda {venda_p2.id}."
@@ -7111,9 +7162,10 @@ def historico_atividades():
     eh derivado do usuario_id (apenas logs de usuarios do mesmo tenant).
 
     Parâmetros de URL:
-        modulo: Filtrar por módulo (VENDAS, CLIENTES, PRODUTOS, USUARIOS).
-        acao: Filtrar por ação (CRIAR, EDITAR, EXCLUIR, PAGAR, INATIVAR, ATIVAR).
+        modulo: Filtrar por módulo (VENDAS, CLIENTES, PRODUTOS, USUARIOS, DOCUMENTOS).
+        acao: Filtrar por ação (CRIAR, EDITAR, EXCLUIR, VINCULAR, DESVINCULAR, AUTO_VINCULO).
         usuario_id: Filtrar por usuário específico.
+        q / busca: Trecho da descrição (id da venda, NF, cliente).
         pagina: Número da página (paginação).
 
     Returns:
@@ -7123,6 +7175,7 @@ def historico_atividades():
     modulo_filtro = request.args.get('modulo', '')
     acao_filtro = request.args.get('acao', '')
     usuario_filtro = request.args.get('usuario_id', '', type=str)
+    busca_filtro = (request.args.get('q') or request.args.get('busca') or '').strip()[:200]
 
     # Escopo tenant: ids dos usuarios da propria empresa
     ids_do_tenant = [
@@ -7143,6 +7196,13 @@ def historico_atividades():
         uid_req = int(usuario_filtro)
         if uid_req in ids_do_tenant:
             query = query.filter(LogAtividade.usuario_id == uid_req)
+    if busca_filtro:
+        escapado = (
+            busca_filtro.replace('\\', '\\\\')
+            .replace('%', '\\%')
+            .replace('_', '\\_')
+        )
+        query = query.filter(LogAtividade.descricao.ilike(f'%{escapado}%', escape='\\'))
 
     query = query.order_by(LogAtividade.data_hora.desc())
     total = query.count()
@@ -7173,6 +7233,7 @@ def historico_atividades():
         modulo_filtro=modulo_filtro,
         acao_filtro=acao_filtro,
         usuario_filtro=usuario_filtro,
+        busca_filtro=busca_filtro,
         todos_usuarios=todos_usuarios,
     )
 

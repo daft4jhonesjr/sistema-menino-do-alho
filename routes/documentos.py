@@ -95,6 +95,8 @@ from services.faturadora import (
     normalizar_empresa_faturadora,
     obter_raiz_cnpj_cliente,
     qtd_pedidos_transferencia,
+    raiz_cnpj_valida,
+    raiz_cnpj_valida_da_venda,
 )
 from services.transferencia_documentos import (
     herdar_documentos_transferencia,
@@ -172,6 +174,40 @@ def _extrair_texto_raw_pdfplumber(arquivo_pdf):
             if texto_pagina:
                 texto_completo += texto_pagina + "\n"
     return texto_completo
+
+
+def _valor_verdadeiro(valor) -> bool:
+    """Interpreta flag de formulário ou JSON (``forcar_divergencia``)."""
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, (int, float)):
+        return valor == 1
+    return str(valor or '').strip().lower() in {'1', 'true', 'on', 'yes', 'sim'}
+
+
+def _formatar_raiz_cnpj(raiz: str) -> str:
+    """Exibe a raiz de 8 dígitos como ``42.900.326``."""
+    raiz = (raiz or '').strip()
+    if len(raiz) == 8 and raiz.isdigit():
+        return f'{raiz[:2]}.{raiz[2:5]}.{raiz[5:8]}'
+    return raiz
+
+
+def _mensagem_divergencia_cnpj(documento, venda):
+    """Mensagem de bloqueio quando documento e cliente têm raízes válidas e diferentes.
+
+    CNPJ ausente ou inválido em qualquer um dos lados não bloqueia: não há
+    sinal cruzado para recusar o vínculo.
+    """
+    raiz_doc = raiz_cnpj_valida(getattr(documento, 'cnpj', None))
+    raiz_venda = raiz_cnpj_valida_da_venda(venda)
+    if not raiz_doc or not raiz_venda or raiz_doc == raiz_venda:
+        return None
+    return (
+        f"CNPJ do documento ({_formatar_raiz_cnpj(raiz_doc)}) diverge do "
+        f"cliente da venda ({_formatar_raiz_cnpj(raiz_venda)}). "
+        "Confirme se deseja forçar o vínculo."
+    )
 
 
 def _resolver_tenant_bot():
@@ -1862,6 +1898,22 @@ def vincular_documento_venda(id):
     if not _usuario_pode_gerenciar_venda(venda):
         return _resposta_sem_permissao()
 
+    payload_vinculo = request.get_json(silent=True) or {}
+    forcar_divergencia = _valor_verdadeiro(
+        request.form.get('forcar_divergencia', payload_vinculo.get('forcar_divergencia'))
+    )
+    msg_cnpj = _mensagem_divergencia_cnpj(documento, venda)
+    if msg_cnpj and not forcar_divergencia:
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.is_json:
+            return jsonify(
+                ok=False,
+                mensagem=msg_cnpj,
+                error=msg_cnpj,
+                divergencia_cnpj=True,
+            ), 400
+        flash(msg_cnpj, 'error')
+        return redirect(url_for('dashboard.dashboard'))
+
     path = (documento.caminho_arquivo or '').strip() or (documento.url_arquivo or '').strip()
     if not path:
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
@@ -2023,6 +2075,17 @@ def vincular_documento_venda(id):
         flash('Erro ao salvar vínculo do documento.', 'error')
         return redirect(url_for('dashboard.dashboard'))
 
+    from app import registrar_log
+    nome_cliente = (venda.cliente.nome_cliente if venda.cliente else None) or '—'
+    registrar_log(
+        'VINCULAR',
+        'DOCUMENTOS',
+        (
+            f"Vinculou documento #{documento.id} (NF: {documento.numero_nf or 'S/N'}) "
+            f"à Venda #{venda.id} (Cliente: {nome_cliente})."
+        ),
+    )
+
     c = venda.cliente
     if c is None:
         # Cliente removido ou vínculo órfão: responde com sucesso genérico
@@ -2148,6 +2211,20 @@ def desvincular_documento_venda(venda_id):
             contexto='desvincular_documento_venda',
         )
         return redirect(request.referrer or url_for('vendas.listar_vendas'))
+
+    nomes_arquivo = []
+    for doc in documentos_afetados:
+        bruto = (doc.caminho_arquivo or doc.url_arquivo or '').strip()
+        nome = os.path.basename(bruto) if bruto else f'documento #{doc.id}'
+        if nome and nome not in nomes_arquivo:
+            nomes_arquivo.append(nome)
+    arquivo = ', '.join(nomes_arquivo) if nomes_arquivo else 'nenhum arquivo localizado'
+    from app import registrar_log
+    registrar_log(
+        'DESVINCULAR',
+        'DOCUMENTOS',
+        f"Desvinculou {tipo} da Venda #{venda.id}. Arquivo: {arquivo}.",
+    )
 
     msg = 'Boleto desvinculado do pedido.' if tipo == 'BOLETO' else 'Nota fiscal desvinculada do pedido.'
     if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
