@@ -115,10 +115,14 @@ class TestHistoricoBuscaTemplate(unittest.TestCase):
             busca_filtro='13070',
             cliente_id_filtro=9,
             cliente_nome_filtro='CA_RIBEIRO',
+            mes_filtro='2026-10',
             todos_usuarios=[],
         )
         self.assertIn('name="busca"', html)
+        self.assertIn('name="mes"', html)
         self.assertIn('name="cliente_id"', html)
+        self.assertIn('value="2026-10"', html)
+        self.assertIn('mes=2026-10', html)
         self.assertIn('value="13070"', html)
         self.assertIn('value="CA_RIBEIRO"', html)
         self.assertIn('value="9"', html)

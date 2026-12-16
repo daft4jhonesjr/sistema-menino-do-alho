@@ -7268,6 +7268,8 @@ def historico_atividades():
         usuario_id: Filtrar por usuário específico.
         cliente_id: Cliente do tenant. Casa nome, razão social e ``Venda #id`` / ``venda#id``.
         q / busca: Trecho da descrição (id da venda, NF, cliente).
+        mes: Competência ``YYYY-MM`` (ex.: ``2026-10``). ``data_hora`` é UTC;
+            o intervalo do mês civil em UTC-3 é deslocado em +3 horas.
         pagina: Número da página (paginação).
 
     Returns:
@@ -7280,6 +7282,8 @@ def historico_atividades():
     busca_filtro = (request.args.get('q') or request.args.get('busca') or '').strip()[:200]
     cliente_id_filtro = request.args.get('cliente_id', type=int)
     cliente_nome_filtro = ''
+    mes = (request.args.get('mes') or '').strip()
+    mes_filtro = ''
 
     # Escopo tenant: ids dos usuarios da propria empresa
     ids_do_tenant = [
@@ -7328,6 +7332,24 @@ def historico_atividades():
                 query = query.filter(db.false())
     if busca_filtro:
         query = query.filter(_ilike_descricao_log(busca_filtro))
+    if len(mes) == 7 and mes[4] == '-':
+        try:
+            ano = int(mes[:4])
+            mes_num = int(mes[5:7])
+            inicio_mes = datetime(ano, mes_num, 1)
+            if mes_num == 12:
+                fim_mes = datetime(ano + 1, 1, 1)
+            else:
+                fim_mes = datetime(ano, mes_num + 1, 1)
+            inicio_utc = inicio_mes + timedelta(hours=3)
+            fim_utc = fim_mes + timedelta(hours=3)
+            query = query.filter(
+                LogAtividade.data_hora >= inicio_utc,
+                LogAtividade.data_hora < fim_utc,
+            )
+            mes_filtro = mes
+        except ValueError:
+            mes_filtro = ''
 
     query = query.order_by(LogAtividade.data_hora.desc())
     total = query.count()
@@ -7361,6 +7383,7 @@ def historico_atividades():
         busca_filtro=busca_filtro,
         cliente_id_filtro=cliente_id_filtro,
         cliente_nome_filtro=cliente_nome_filtro,
+        mes_filtro=mes_filtro,
         todos_usuarios=todos_usuarios,
     )
 

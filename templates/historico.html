@@ -66,7 +66,7 @@
              class="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm px-3 py-2 focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
              autocomplete="off">
     </div>
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
 
       <!-- Cliente -->
       <div class="relative">
@@ -77,6 +77,13 @@
                class="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm px-3 py-2 focus:ring-2 focus:ring-emerald-500 focus:border-transparent">
         <input type="hidden" name="cliente_id" id="filtro-cliente-id" value="{{ cliente_id_filtro or '' }}">
         <div id="filtro-cliente-lista" class="hidden absolute z-30 left-0 right-0 mt-1 max-h-60 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 shadow-lg"></div>
+      </div>
+
+      <!-- Mês -->
+      <div>
+        <label for="filtro-mes" class="block text-[10px] font-bold text-slate-500 dark:text-gray-400 uppercase tracking-wider mb-1">MÊS</label>
+        <input type="month" id="filtro-mes" name="mes" value="{{ mes_filtro or '' }}"
+               class="w-full px-3 py-2 bg-white dark:bg-gray-700 border border-slate-300 dark:border-gray-600 rounded-lg text-sm text-slate-700 dark:text-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500">
       </div>
 
       <!-- Módulo -->
@@ -288,14 +295,14 @@
     </p>
     <div class="flex items-center gap-1">
       {% if pagina > 1 %}
-      <a href="{{ url_for('historico_atividades', pagina=pagina-1, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro, busca=busca_filtro, cliente_id=cliente_id_filtro or none) }}"
+      <a href="{{ url_for('historico_atividades', pagina=pagina-1, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro, busca=busca_filtro, cliente_id=cliente_id_filtro or none, mes=mes_filtro) }}"
          class="px-3 py-1.5 rounded-lg text-sm font-medium bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
         ← Anterior
       </a>
       {% endif %}
 
       {% for p in range([1, pagina-2]|max, [total_paginas+1, pagina+3]|min) %}
-      <a href="{{ url_for('historico_atividades', pagina=p, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro, busca=busca_filtro, cliente_id=cliente_id_filtro or none) }}"
+      <a href="{{ url_for('historico_atividades', pagina=p, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro, busca=busca_filtro, cliente_id=cliente_id_filtro or none, mes=mes_filtro) }}"
          class="px-3 py-1.5 rounded-lg text-sm font-medium transition-colors
                 {% if p == pagina %}
                   bg-emerald-600 text-white border border-emerald-600
@@ -307,7 +314,7 @@
       {% endfor %}
 
       {% if pagina < total_paginas %}
-      <a href="{{ url_for('historico_atividades', pagina=pagina+1, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro, busca=busca_filtro, cliente_id=cliente_id_filtro or none) }}"
+      <a href="{{ url_for('historico_atividades', pagina=pagina+1, modulo=modulo_filtro, acao=acao_filtro, usuario_id=usuario_filtro, busca=busca_filtro, cliente_id=cliente_id_filtro or none, mes=mes_filtro) }}"
          class="px-3 py-1.5 rounded-lg text-sm font-medium bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
         Próxima →
       </a>
@@ -353,6 +360,7 @@
         const acao = document.getElementById('filtro-acao');
         const usuario = document.getElementById('filtro-usuario');
         const busca = document.getElementById('filtro-busca');
+        const mes = document.getElementById('filtro-mes');
         const clienteNome = document.getElementById('filtro-cliente-nome');
         const clienteId = document.getElementById('filtro-cliente-id');
         const lista = document.getElementById('filtro-cliente-lista');
@@ -360,6 +368,7 @@
         if (acao) acao.value = '';
         if (usuario) usuario.value = '';
         if (busca) busca.value = '';
+        if (mes) mes.value = '';
         if (clienteNome) clienteNome.value = '';
         if (clienteId) clienteId.value = '';
         if (lista) {
@@ -368,7 +377,7 @@
         }
 
         const form = document.getElementById('form-filtros-historico');
-        if (form) form.submit();
+        window.location.href = (form && form.getAttribute('action')) || '/historico';
     };
 
     document.addEventListener('DOMContentLoaded', () => {
