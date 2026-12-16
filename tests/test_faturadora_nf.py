@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from services.faturadora import (
     cnpj_documento_compativel_com_venda,
+    explicar_bloqueio_documento_na_venda,
     grupo_dentro_limite_transferencia,
     identificar_faturadora_documento,
     mesma_chave_composta_venda,
@@ -371,6 +372,69 @@ class TestChaveCompostaCnpj(unittest.TestCase):
         self.assertTrue(mesma_chave_composta_venda(a, b))
         self.assertFalse(mesma_chave_composta_venda(a, c))
         self.assertFalse(mesma_chave_composta_venda(a, d))
+
+
+class TestAvisoDivergenciaNf(unittest.TestCase):
+    def test_cliente_sem_cnpj_bloqueia_e_explica(self):
+        texto = explicar_bloqueio_documento_na_venda(
+            numero_nf='13070',
+            cnpj_documento='42.900.326/0001-15',
+            razao_documento='C A RIBEIRO',
+            faturadora_documento='PATY',
+            cnpj_cliente='',
+            faturadora_venda='PATY',
+        )
+        self.assertIn('NF 13070', texto)
+        self.assertIn('42.900.326/0001-15', texto)
+        self.assertIn('C A RIBEIRO', texto)
+        self.assertIn('sem CNPJ cadastrado', texto)
+        self.assertIn('vínculo automático foi bloqueado', texto)
+
+    def test_cnpj_divergente_cita_a_raiz_do_pedido(self):
+        texto = explicar_bloqueio_documento_na_venda(
+            numero_nf='13070',
+            cnpj_documento='42900326000115',
+            razao_documento='C A RIBEIRO',
+            faturadora_documento='',
+            cnpj_cliente='09.590.382/0001-10',
+            faturadora_venda='',
+        )
+        self.assertIn('possui CNPJ diferente', texto)
+        self.assertIn('09.590.382', texto)
+
+    def test_mesmo_cnpj_e_mesma_faturadora_nao_avisa(self):
+        self.assertEqual(explicar_bloqueio_documento_na_venda(
+            numero_nf='13070',
+            cnpj_documento='42.900.326/0001-15',
+            razao_documento='C A RIBEIRO',
+            faturadora_documento='PATY',
+            cnpj_cliente='42.900.326/0002-80',
+            faturadora_venda='PATY',
+        ), '')
+
+    def test_faturadora_divergente_com_cnpj_igual(self):
+        texto = explicar_bloqueio_documento_na_venda(
+            numero_nf='13070',
+            cnpj_documento='42.900.326/0001-15',
+            razao_documento='C A RIBEIRO',
+            faturadora_documento='PATY',
+            cnpj_cliente='42900326000115',
+            faturadora_venda='DESTAK',
+            curto=True,
+        )
+        self.assertIn('faturadora PATY', texto)
+        self.assertIn('DESTAK', texto)
+        self.assertNotIn('sem CNPJ', texto)
+
+    def test_documento_sem_cnpj_nao_inventa_divergencia(self):
+        self.assertEqual(explicar_bloqueio_documento_na_venda(
+            numero_nf='13070',
+            cnpj_documento='',
+            razao_documento='',
+            faturadora_documento='',
+            cnpj_cliente='',
+            faturadora_venda='PATY',
+        ), '')
 
 
 if __name__ == '__main__':

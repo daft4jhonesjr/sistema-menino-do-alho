@@ -418,3 +418,92 @@ def montar_chaves_transferencia(linhas):
         chave for chave, pedidos in grupos.items()
         if 1 < len(pedidos) <= _MAX_PEDIDOS_TRANSFERENCIA
     }
+
+
+def formatar_cnpj_humano(cnpj) -> str:
+    """CNPJ para leitura: ``42.900.326/0001-15`` ou, se curto, a raiz ``42.900.326``."""
+    digitos = re.sub(r'\D', '', str(cnpj or ''))
+    if len(digitos) >= 14:
+        base = digitos[:14]
+        return (
+            f'{base[0:2]}.{base[2:5]}.{base[5:8]}/'
+            f'{base[8:12]}-{base[12:14]}'
+        )
+    raiz = raiz_cnpj_valida(cnpj)
+    if len(raiz) == 8:
+        return f'{raiz[0:2]}.{raiz[2:5]}.{raiz[5:8]}'
+    return ''
+
+
+def explicar_bloqueio_documento_na_venda(
+    *,
+    numero_nf,
+    cnpj_documento,
+    razao_documento,
+    faturadora_documento,
+    cnpj_cliente,
+    faturadora_venda,
+    curto=False,
+) -> str:
+    """Texto do aviso quando a NF da fila não pode ir sozinha para esta venda.
+
+    Só há bloqueio nestes casos, os mesmos do vínculo automático:
+
+    * o documento tem raiz de CNPJ e o cliente do pedido não tem;
+    * as duas raízes são válidas e diferentes;
+    * a faturadora do documento foi identificada e não é a do pedido.
+
+    Sem esses sinais, devolve ``''``. Não altera a regra de vínculo.
+    """
+    nf = str(numero_nf or '').strip() or 'S/N'
+    raiz_doc = raiz_cnpj_valida(cnpj_documento)
+    raiz_cli = raiz_cnpj_valida(cnpj_cliente)
+    fat_doc = normalizar_empresa_faturadora(faturadora_documento)
+    fat_venda = normalizar_empresa_faturadora(faturadora_venda)
+    cnpj_bloqueia = bool(raiz_doc) and raiz_doc != raiz_cli
+    fat_bloqueia = bool(fat_doc) and fat_doc != fat_venda
+    if not cnpj_bloqueia and not fat_bloqueia:
+        return ''
+
+    quem = re.sub(r'\s+', ' ', str(razao_documento or '')).strip() or 'outro destinatário'
+    cnpj_txt = formatar_cnpj_humano(cnpj_documento) or (
+        f'{raiz_doc[0:2]}.{raiz_doc[2:5]}.{raiz_doc[5:8]}' if raiz_doc else ''
+    )
+    if curto:
+        partes = []
+        if cnpj_bloqueia:
+            partes.append(
+                f'NF {nf} na fila pertence a {quem} (CNPJ {cnpj_txt}) — '
+                f'cliente do pedido sem CNPJ ou divergente'
+            )
+        if fat_bloqueia:
+            fat_pedido = fat_venda or 'sem faturadora'
+            partes.append(
+                f'NF {nf} na fila é da faturadora {fat_doc} e este pedido '
+                f'está em {fat_pedido}'
+            )
+        return '. '.join(partes) + '. O vínculo automático foi bloqueado.'
+
+    partes = []
+    if cnpj_bloqueia:
+        if not raiz_cli:
+            motivo_cliente = 'o cliente deste pedido está sem CNPJ cadastrado'
+        else:
+            raiz_cli_txt = f'{raiz_cli[0:2]}.{raiz_cli[2:5]}.{raiz_cli[5:8]}'
+            motivo_cliente = (
+                f'o cliente deste pedido possui CNPJ diferente (raiz {raiz_cli_txt})'
+            )
+        partes.append(
+            f'Existe documento da NF {nf} na fila para o CNPJ {cnpj_txt} ({quem}), '
+            f'mas {motivo_cliente}.'
+        )
+    if fat_bloqueia:
+        fat_pedido = fat_venda or 'sem empresa faturadora'
+        partes.append(
+            f'A empresa faturadora do documento ({fat_doc}) diverge da '
+            f'faturadora deste pedido ({fat_pedido}).'
+        )
+    return (
+        '⚠️ Atenção: ' + ' '.join(partes)
+        + ' O vínculo automático foi bloqueado.'
+    )

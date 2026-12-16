@@ -41,6 +41,9 @@
                 NF:
                 {% if pedido.nf and pedido.nf != '-' %}
                 <span onclick="copiarParaClipboard('{{ pedido.nf }}', this)" class="cursor-pointer hover:text-emerald-600 dark:hover:text-emerald-400 hover:underline transition-all font-medium" title="Clique para copiar a NF">{{ pedido.nf }}</span>
+                {% if pedido.aviso_divergencia_nf %}
+                <span title="{{ pedido.aviso_divergencia_nf }}" data-aviso="{{ pedido.aviso_divergencia_nf }}" onclick="event.stopPropagation(); mostrarAvisoDivergenciaNf(this.getAttribute('data-aviso'), event);" class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-900/40 dark:text-amber-200 dark:border-amber-700 cursor-pointer">⚠️ Divergente</span>
+                {% endif %}
                 {% if pedido.caminho_nf %}
                 <button type="button"
                         class="btn-desvincular-doc opacity-0 group-hover:opacity-100 text-gray-500 hover:text-red-400 hover:bg-gray-700/50 rounded-full p-0.5 transition-all bg-transparent border-none cursor-pointer inline-flex"

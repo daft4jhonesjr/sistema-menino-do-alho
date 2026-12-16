@@ -107,6 +107,7 @@ from services.vencimento_boleto import (
     separar_linhas_pedido,
 )
 from services.faturadora import (
+    explicar_bloqueio_documento_na_venda,
     grupo_dentro_limite_transferencia,
     identificar_faturadora_documento,
     montar_chaves_transferencia,
@@ -1835,6 +1836,151 @@ def _nf_busca_documento(nf_val):
     return variantes
 
 
+_NF_AVISO_VAZIA = frozenset({'', '-', 'S/N', 'SN', 'N/A', 'NA', 'NONE', '0'})
+
+
+def _nf_util_para_aviso(nf_val):
+    """NF normalizada que pode ser comparada com a fila. Vazio, ``S/N`` e ``-`` não entram."""
+    bruto = str(nf_val or '').strip()
+    if not bruto or bruto.upper() in _NF_AVISO_VAZIA:
+        return ''
+    from app import _normalizar_nf
+    nf = _normalizar_nf(bruto)
+    if not nf or nf in _NF_AVISO_VAZIA:
+        return ''
+    return nf
+
+
+def _documentos_pendentes_para_aviso_nf():
+    """PDFs ainda sem venda, só da empresa logada, com algum número de NF."""
+    eid = empresa_id_atual()
+    if eid is None:
+        return []
+    return (
+        Documento.query.filter(
+            Documento.venda_id.is_(None),
+            Documento.empresa_id == eid,
+            or_(Documento.numero_nf.isnot(None), Documento.nf_extraida.isnot(None)),
+        )
+        .order_by(Documento.id.desc())
+        .limit(300)
+        .all()
+    )
+
+
+def _avisos_documentos_contra_pedido(docs, nf_exibicao, cnpj_cliente, faturadora_venda, curto=False):
+    """Mensagens dos pendentes da mesma NF que o vínculo automático recusa neste pedido."""
+    from app import _faturadora_para_vinculo, _normalizar_nf
+
+    nf_alvo = _nf_util_para_aviso(nf_exibicao)
+    if not nf_alvo:
+        return []
+    avisos = []
+    for doc in docs or []:
+        nf_doc = _normalizar_nf(str(
+            getattr(doc, 'numero_nf', None) or getattr(doc, 'nf_extraida', None) or ''
+        ))
+        if nf_doc != nf_alvo:
+            continue
+        numero = str(getattr(doc, 'numero_nf', None) or nf_exibicao).strip() or str(nf_exibicao)
+        texto = explicar_bloqueio_documento_na_venda(
+            numero_nf=numero,
+            cnpj_documento=getattr(doc, 'cnpj', None),
+            razao_documento=getattr(doc, 'razao_social', None),
+            faturadora_documento=_faturadora_para_vinculo(documento=doc),
+            cnpj_cliente=cnpj_cliente,
+            faturadora_venda=faturadora_venda,
+            curto=curto,
+        )
+        if texto and texto not in avisos:
+            avisos.append(texto)
+    return avisos
+
+
+def _resumir_avisos_nf(avisos):
+    if not avisos:
+        return ''
+    if len(avisos) == 1:
+        return avisos[0]
+    return (
+        avisos[0]
+        + f' Há mais {len(avisos) - 1} documento(s) da mesma NF com o vínculo automático bloqueado.'
+    )
+
+
+def _texto_aviso_nf_vendas(vendas):
+    """Aviso único para as vendas recém-salvas. Vazio quando nenhuma NF da fila foi bloqueada."""
+    vendas = list(vendas or [])
+    if not any(_nf_util_para_aviso(getattr(v, 'nf', None)) for v in vendas):
+        return ''
+    try:
+        docs = _documentos_pendentes_para_aviso_nf()
+    except Exception:
+        current_app.logger.exception('[aviso-nf] Falha ao ler documentos pendentes')
+        return ''
+    if not docs:
+        return ''
+    partes = []
+    for venda in vendas:
+        cliente = getattr(venda, 'cliente', None)
+        cnpj = getattr(cliente, 'cnpj', None) if cliente is not None else ''
+        for aviso in _avisos_documentos_contra_pedido(
+            docs,
+            getattr(venda, 'nf', None),
+            cnpj,
+            getattr(venda, 'empresa_faturadora', None),
+            curto=False,
+        ):
+            if aviso not in partes:
+                partes.append(aviso)
+    return ' '.join(partes)
+
+
+def _publicar_aviso_nf_vendas(vendas):
+    """Grava o flash de divergência e devolve o texto para o JSON."""
+    try:
+        texto = _texto_aviso_nf_vendas(vendas)
+    except Exception:
+        current_app.logger.exception('[aviso-nf] Falha ao montar aviso de divergência')
+        return ''
+    if texto:
+        flash(texto, 'warning')
+    return texto
+
+
+def _anexar_avisos_divergencia_nf(pedidos):
+    """Marca pedidos com NF preenchida e sem arquivo, quando a fila tem a mesma nota de outro CNPJ/faturadora."""
+    candidatos = []
+    for pedido in pedidos or []:
+        if not _nf_util_para_aviso(pedido.get('nf')):
+            continue
+        if (pedido.get('caminho_nf') or '').strip():
+            continue
+        forma = str(pedido.get('forma_pagamento') or '').upper()
+        if 'BOLETO' in forma and (pedido.get('caminho_boleto') or '').strip():
+            continue
+        candidatos.append(pedido)
+    if not candidatos:
+        return
+    try:
+        docs = _documentos_pendentes_para_aviso_nf()
+    except Exception:
+        current_app.logger.exception('[aviso-nf] Falha ao ler a fila para a listagem')
+        return
+    if not docs:
+        return
+    for pedido in candidatos:
+        texto = _resumir_avisos_nf(_avisos_documentos_contra_pedido(
+            docs,
+            pedido.get('nf'),
+            pedido.get('cliente_cnpj'),
+            pedido.get('empresa_faturadora'),
+            curto=True,
+        ))
+        if texto:
+            pedido['aviso_divergencia_nf'] = texto
+
+
 @vendas_bp.route('/vendas')
 def listar_vendas():
     """
@@ -2538,6 +2684,7 @@ def listar_vendas():
     # Faixa do mês: soma da listagem filtrada inteira, antes do corte de 40.
     # A ordem dos pedidos não muda. PERDA não entra no valor; o lucro sim.
     totais_por_mes = totais_por_mes_pedidos(pedidos_agrupados)
+    _anexar_avisos_divergencia_nf(pedidos_agrupados)
 
     page = request.args.get('page', 1, type=int) or 1
     per_page = 40
@@ -3969,8 +4116,9 @@ def nova_venda():
             f"Situação: {venda.situacao}.",
         )
 
+        aviso_nf = _publicar_aviso_nf_vendas(vendas_gravadas)
         if _is_ajax():
-            return jsonify(
+            payload_ok = dict(
                 ok=True,
                 mensagem='Venda registrada com sucesso!',
                 venda={
@@ -3988,6 +4136,9 @@ def nova_venda():
                     'tipo_operacao': venda.tipo_operacao,
                 },
             )
+            if aviso_nf:
+                payload_ok['aviso_nf'] = aviso_nf
+            return jsonify(payload_ok)
         flash('Venda registrada com sucesso!', 'success')
         return redirect(url_for('vendas.listar_vendas'))
 
@@ -4173,7 +4324,11 @@ def processar_carrinho():
         except Exception:
             current_app.logger.exception('[processar_carrinho] Falha ao gravar log de criação')
         msg_ok = f'{processados} venda(s) registrada(s) com sucesso.'
-        return jsonify(ok=True, success=True, mensagem=msg_ok, processados=processados)
+        aviso_nf = _publicar_aviso_nf_vendas(vendas_criadas)
+        payload_ok = dict(ok=True, success=True, mensagem=msg_ok, processados=processados)
+        if aviso_nf:
+            payload_ok['aviso_nf'] = aviso_nf
+        return jsonify(payload_ok)
     except ValueError as e:
         db.session.rollback()
         msg = str(e)
@@ -4900,6 +5055,7 @@ def editar_venda(id):
                     f"Total: R$ {_venda_editada.calcular_total():.2f}.{_extra_log}",
                 )
             flash('Venda atualizada com sucesso!', 'success')
+            _publicar_aviso_nf_vendas([_venda_editada or venda])
             _next = request.form.get('_next', '').strip()
             # Aceita apenas URLs locais (evita open-redirect)
             if _next and _next.startswith('/') and '//' not in _next:

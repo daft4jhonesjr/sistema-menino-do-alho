@@ -999,15 +999,13 @@
                     <p class="text-sm text-amber-700 font-medium mt-0.5">Leitura incompleta — Verifique o arquivo manualmente.</p>
                     {% elif item.diagnostico is defined and item.diagnostico %}
                     {% set diag = item.diagnostico %}
-                    {% if diag.cenario == 'B' %}
-                    <p class="text-sm text-orange-700 font-medium mt-0.5" title="NF: {{ diag.nf_lida or doc.numero_nf or 'N/A' }}">{{ diag.mensagem }}</p>
-                    {% elif diag.cenario == 'A' %}
+                    {% if diag.cenario == 'A' %}
                     <p class="text-sm text-blue-700 font-medium mt-0.5" title="NF: {{ diag.nf_lida or doc.numero_nf or 'N/A' }}">{{ diag.mensagem }}</p>
-                    {% else %}
-                    <p class="text-sm text-amber-700 font-medium mt-0.5" title="NF: {{ diag.nf_lida or doc.numero_nf or 'N/A' }}">{{ diag.mensagem }}</p>
+                    {% elif diag.mensagem %}
+                    <div class="mt-1.5 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-700 text-amber-800 dark:text-amber-200 px-2.5 py-1 rounded-md text-xs font-medium" title="NF: {{ diag.nf_lida or doc.numero_nf or 'N/A' }}">⚠️ {{ diag.mensagem }}</div>
                     {% endif %}
                     {% elif nf_nao %}
-                    <p class="text-sm text-amber-700 font-medium mt-0.5">NF {{ doc.numero_nf or '?' }} lida, mas não encontrada nas Vendas.</p>
+                    <div class="mt-1.5 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-700 text-amber-800 dark:text-amber-200 px-2.5 py-1 rounded-md text-xs font-medium">⚠️ NF {{ doc.numero_nf or '?' }} lida, mas não encontrada nas Vendas.</div>
                     {% endif %}
                     <p class="doc-meta-dados text-sm text-gray-600 dark:text-gray-400 mt-0.5"
                        data-cnpj="{{ doc.cnpj or '' }}"
@@ -5032,8 +5030,15 @@ document.addEventListener('DOMContentLoaded', function() {
                                 if (restante < 0) restante = 0;
                                 setTimeout(function () { window.location.reload(); }, restante);
                             };
+                            var avisoNf = (x.json && x.json.aviso_nf) ? String(x.json.aviso_nf) : '';
                             if (typeof Swal !== 'undefined') {
-                                Swal.fire({
+                                Swal.fire(avisoNf ? {
+                                    title: 'NF não vinculou',
+                                    text: avisoNf,
+                                    icon: 'warning',
+                                    confirmButtonColor: '#d97706',
+                                    confirmButtonText: 'Entendi'
+                                } : {
                                     title: 'Sucesso!',
                                     text: msgSucesso,
                                     icon: 'success',
@@ -5041,7 +5046,7 @@ document.addEventListener('DOMContentLoaded', function() {
                                     confirmButtonText: 'OK'
                                 }).then(recarregarAposSom);
                             } else {
-                                alert(msgSucesso);
+                                alert(avisoNf || msgSucesso);
                                 recarregarAposSom();
                             }
                             return;
@@ -6059,6 +6064,27 @@ window.reaplicarOrdenacaoVendas = reaplicarOrdenacaoVendas;
 {% endblock %}
 
 {% block scripts %}
+<script>
+window.mostrarAvisoDivergenciaNf = function(mensagem, ev) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    var texto = String(mensagem || '').trim();
+    if (!texto) return;
+    if (typeof Swal !== 'undefined') {
+        var dark = document.documentElement.classList.contains('dark');
+        Swal.fire({
+            icon: 'warning',
+            title: 'NF divergente',
+            text: texto,
+            confirmButtonColor: '#d97706',
+            confirmButtonText: 'Entendi',
+            background: dark ? '#0f172a' : '#FFFFFF',
+            color: dark ? '#F9FAFB' : '#111827'
+        });
+    } else {
+        alert(texto);
+    }
+};
+</script>
 <!-- ─── Restauração de estado após salvar uma edição ─────────────────── -->
 <script>
 (function() {
