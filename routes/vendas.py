@@ -129,6 +129,8 @@ from services.fornecedor_pedido import (
     nomes_fornecedores_pedido,
 )
 from services.pedido_consolidado import (
+    formatar_moeda_br,
+    linhas_resumo_clientes_pdf,
     montar_documento_pedido,
     nome_arquivo_pedido_pdf,
     nomes_fornecedores_modelo_pedido,
@@ -5616,6 +5618,11 @@ def recibo_venda_pdf(id):
     )
     nome_arquivo = f'Pedido_{id}_{nome_cliente}.pdf'
     nome_arquivo = _re.sub(r'[^\w\s\-\.]', '', nome_arquivo).replace(' ', '_')
+    total_fmt = _numero_moeda_log(formatar_moeda_br(total_recibo))
+    _registrar_geracao_pdf(
+        f"Gerou Recibo PDF da Venda #{venda_base.id} — Cliente: {nome_cliente}, "
+        f"NF: {venda_base.nf or '-'}, Total: R$ {total_fmt}."
+    )
 
     response = make_response(pdf_bytes)
     response.headers['Content-Type'] = 'application/pdf'
@@ -5625,6 +5632,26 @@ def recibo_venda_pdf(id):
     disposicao = 'inline' if inline else 'attachment'
     response.headers['Content-Disposition'] = f'{disposicao}; filename="{nome_arquivo}"'
     return response
+
+
+def _numero_moeda_log(texto):
+    """Tira o prefixo ``R$`` para a frase ``Total: R$ 2.850,00``."""
+    bruto = str(texto or '').strip()
+    if bruto.startswith('-R$ '):
+        return '-' + bruto[4:]
+    if bruto.startswith('R$ '):
+        return bruto[3:]
+    return bruto or '0,00'
+
+
+def _registrar_geracao_pdf(descricao):
+    """Grava GERAR_PDF sem impedir o download se o histórico falhar."""
+    try:
+        registrar_log('GERAR_PDF', 'VENDAS', descricao)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception('[vendas] Falha ao registrar geração de PDF')
 
 
 def _erro_pdf_pedido(mensagem, status):
@@ -5719,6 +5746,13 @@ def pdf_pedidos_selecionados():
         return _erro_pdf_pedido('Não foi possível gerar o PDF.', 500)
 
     nome_arquivo = nome_arquivo_pedido_pdf(documento['tipo_nome'], documento['data_emissao'])
+    resumo_clientes = linhas_resumo_clientes_pdf(vendas, documento['tipo_nome']) or '—'
+    valor_total_fmt = _numero_moeda_log(documento.get('valor_fmt'))
+    _registrar_geracao_pdf(
+        f"Gerou Pedido PDF ({nome_arquivo}) — {documento['pedidos']} pedido(s), "
+        f"{documento['quantidade']} cx, Total: R$ {valor_total_fmt} | "
+        f"Cliente(s): {resumo_clientes}."
+    )
     response = make_response(pdf_bytes)
     response.headers['Content-Type'] = 'application/pdf'
     response.headers['Cache-Control'] = 'no-store'

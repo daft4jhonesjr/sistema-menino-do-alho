@@ -127,6 +127,36 @@ def nomes_fornecedores_modelo_pedido(fornecedores, empresa_id=None):
     return nomes
 
 
+def linhas_resumo_clientes_pdf(vendas, tipo_nome, limite_clientes=12, limite_ids=6) -> str:
+    """Clientes e vendas que entram no PDF, na ordem em que aparecem.
+
+    Ex.: ``FRANCISCO (Venda #2670), GADELHA (Venda #2511)``.
+    """
+    tipo_alvo = _upper(tipo_nome)
+    grupos = {}
+    ordem = []
+    for venda in vendas or []:
+        if _tipo_do_item(venda) != tipo_alvo or _eh_perda(venda):
+            continue
+        nome = _nome_cliente(venda)
+        if nome not in grupos:
+            grupos[nome] = []
+            ordem.append(nome)
+        vid = int(getattr(venda, 'id', 0) or 0)
+        if vid and vid not in grupos[nome]:
+            grupos[nome].append(vid)
+    partes = []
+    for nome in ordem[:limite_clientes]:
+        ids = grupos[nome]
+        refs = ', '.join(f'#{i}' for i in ids[:limite_ids])
+        if len(ids) > limite_ids:
+            refs += f' +{len(ids) - limite_ids}'
+        partes.append(f'{nome} (Venda {refs})' if refs else nome)
+    if len(ordem) > limite_clientes:
+        partes.append(f'e mais {len(ordem) - limite_clientes}')
+    return ', '.join(partes)
+
+
 def nome_arquivo_pedido_pdf(tipo_nome, quando=None) -> str:
     """Nome ASCII seguro: ``Pedido_BACALHAU_20261216.pdf``."""
     if isinstance(quando, datetime):

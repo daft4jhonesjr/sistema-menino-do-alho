@@ -23,6 +23,7 @@
   'VINCULAR': 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300',
   'DESVINCULAR': 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300',
   'AUTO_VINCULO': 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
+  'GERAR_PDF': 'bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-300',
 } %}
 {% set acao_icones = {
   'CRIAR':    '＋',
@@ -36,6 +37,7 @@
   'VINCULAR': '⤷',
   'DESVINCULAR': '⤶',
   'AUTO_VINCULO': '⚡',
+  'GERAR_PDF': '📄',
 } %}
 <div class="w-full px-4 sm:px-6 lg:px-8 py-6">
 
@@ -104,7 +106,7 @@
         <select id="filtro-acao" name="acao"
                 class="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm px-3 py-2 focus:ring-2 focus:ring-emerald-500 focus:border-transparent">
           <option value="">Todas</option>
-          {% for a in ['CRIAR', 'EDITAR', 'EXCLUIR', 'PAGAR', 'INATIVAR', 'ATIVAR', 'VINCULAR', 'DESVINCULAR', 'AUTO_VINCULO', 'BACKUP', 'WHATSAPP'] %}
+          {% for a in ['CRIAR', 'EDITAR', 'EXCLUIR', 'GERAR_PDF', 'PAGAR', 'INATIVAR', 'ATIVAR', 'VINCULAR', 'DESVINCULAR', 'AUTO_VINCULO', 'BACKUP', 'WHATSAPP'] %}
           <option value="{{ a }}" {% if acao_filtro == a %}selected{% endif %}>{{ a }}</option>
           {% endfor %}
         </select>

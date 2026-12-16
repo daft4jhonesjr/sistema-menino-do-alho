@@ -80,7 +80,8 @@ class TestAuditoriaUniversal(unittest.TestCase):
         for nome in (
             'VENDAS', 'DOCUMENTOS', 'CAIXA', 'PRODUTOS', 'CLIENTES',
             'LOGISTICA', 'USUARIOS', 'SISTEMA', 'CRIAR', 'EDITAR',
-            'EXCLUIR', 'PAGAR', 'VINCULAR', 'DESVINCULAR', 'AUTO_VINCULO', 'BACKUP',
+            'EXCLUIR', 'GERAR_PDF', 'PAGAR', 'VINCULAR', 'DESVINCULAR', 'AUTO_VINCULO', 'BACKUP',
+            '📄',
         ):
             self.assertIn(nome, html)
 

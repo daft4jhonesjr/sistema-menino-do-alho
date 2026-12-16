@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from services.pedido_consolidado import (
     formatar_moeda_br,
+    linhas_resumo_clientes_pdf,
     montar_documento_pedido,
     nome_arquivo_pedido_pdf,
     nomes_fornecedores_modelo_pedido,
@@ -84,6 +85,19 @@ class TestSelecaoEFornecedor(unittest.TestCase):
             _fornecedor('', 'PEDIDO', razao_social='Casa do Bacalhau', ident=4),
         ], empresa_id=1)
         self.assertEqual(nomes, ['armazem lacerda', 'Casa do Bacalhau'])
+
+    def test_resumo_de_clientes_para_o_historico(self):
+        texto = linhas_resumo_clientes_pdf([
+            _venda(id=2670, cliente='FRANCISCO', cliente_id=1),
+            _venda(id=2671, cliente='FRANCISCO', cliente_id=1),
+            _venda(id=2511, cliente='GADELHA', cliente_id=2),
+            _venda(id=9, operacao='PERDA', cliente='FORA', cliente_id=3),
+            _venda(id=8, tipo='ALHO', cliente='ALHO', cliente_id=4),
+        ], 'BACALHAU')
+        self.assertEqual(
+            texto,
+            'FRANCISCO (Venda #2670, #2671), GADELHA (Venda #2511)',
+        )
 
     def test_nome_de_arquivo_sem_acento(self):
         self.assertEqual(
