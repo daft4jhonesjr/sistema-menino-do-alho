@@ -1460,7 +1460,10 @@
     <!-- Barra de ação em massa (exclusão): fixa no topo ao rolar -->
     <div id="bulk-action-bar" class="hidden sticky top-0 z-50 w-full border-b border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/40 px-4 py-3 shadow-md flex flex-wrap items-center justify-between gap-3">
         <span id="bulk-action-count" class="text-sm font-medium text-red-800 dark:text-red-200">0 itens selecionados</span>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center justify-end gap-2">
+            {% if is_tipo_pedido %}
+            <button type="button" id="bulk-action-pdf" onclick="gerarPdfPedidosSelecionados()" class="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-sm font-semibold shadow-sm transition-colors">📄 Gerar Pedido (PDF)</button>
+            {% endif %}
             <button type="button" id="bulk-action-edit" class="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-amber-600 dark:bg-amber-400 dark:text-slate-900 dark:hover:bg-amber-300 transition focus:outline-none focus:ring-2 focus:ring-amber-400 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-gray-900">
                 <i data-lucide="pencil" class="w-4 h-4"></i> Editar Selecionados
             </button>
@@ -1468,6 +1471,81 @@
             <button type="button" id="bulk-action-confirm" class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 transition focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2">Confirmar Exclusão</button>
         </div>
     </div>
+    <script>
+    function gerarPdfPedidosSelecionados() {
+        var btn = document.getElementById('bulk-action-pdf');
+        if (!btn || btn.disabled) return;
+        var raiz = document.getElementById('view-lista') || document.getElementById('vendas-tbody');
+        var checks = raiz ? raiz.querySelectorAll('.bulk-row-check:checked') : [];
+        var ids = [];
+        var vistos = {};
+        var i, j, arr, id;
+        for (i = 0; i < checks.length; i++) {
+            arr = [];
+            try { arr = JSON.parse(checks[i].getAttribute('data-venda-ids') || '[]'); } catch (e) { arr = []; }
+            if (!Array.isArray(arr)) continue;
+            for (j = 0; j < arr.length; j++) {
+                id = parseInt(arr[j], 10);
+                if (!id || id < 1 || vistos[id]) continue;
+                vistos[id] = true;
+                ids.push(id);
+            }
+        }
+        if (!ids.length) {
+            alert('Selecione ao menos um pedido.');
+            return;
+        }
+        var fd = new FormData();
+        fd.append('ids', ids.join(','));
+        fd.append('tipo', {{ tipo_filtro|tojson }});
+        var token = '';
+        if (window.getCsrfHeaders) token = window.getCsrfHeaders()['X-CSRFToken'] || '';
+        if (!token) {
+            var meta = document.querySelector('meta[name="csrf-token"]');
+            token = meta ? (meta.getAttribute('content') || '') : '';
+        }
+        if (token) fd.append('csrf_token', token);
+        var rotulo = btn.textContent;
+        btn.disabled = true;
+        btn.style.opacity = '0.6';
+        btn.textContent = 'Gerando PDF...';
+        fetch({{ url_for('vendas.pdf_pedidos_selecionados')|tojson }}, {
+            method: 'POST',
+            body: fd,
+            credentials: 'same-origin'
+        }).then(function(resp) {
+            var tipoResp = (resp.headers.get('Content-Type') || '').toLowerCase();
+            if (!resp.ok || tipoResp.indexOf('pdf') === -1) {
+                return resp.text().then(function(texto) {
+                    var limpo = String(texto || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+                    if (!limpo || limpo.length > 280) limpo = 'Não foi possível gerar o PDF.';
+                    throw new Error(limpo);
+                });
+            }
+            var nome = 'Pedido.pdf';
+            var disp = resp.headers.get('Content-Disposition') || '';
+            var match = /filename="([^"]+)"/i.exec(disp);
+            if (match && match[1]) nome = match[1];
+            return resp.blob().then(function(blob) { return { blob: blob, nome: nome }; });
+        }).then(function(arquivo) {
+            var href = URL.createObjectURL(arquivo.blob);
+            var a = document.createElement('a');
+            a.href = href;
+            a.download = arquivo.nome;
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function() { URL.revokeObjectURL(href); }, 2000);
+        }).catch(function(err) {
+            alert((err && err.message) ? err.message : 'Não foi possível gerar o PDF.');
+        }).then(function() {
+            btn.disabled = false;
+            btn.style.opacity = '';
+            btn.textContent = rotulo;
+        });
+    }
+    </script>
     <div id="view-lista" class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm dark:shadow-none">
         {% if filtro_vencidos %}
         {% include 'vendas/_blocos_vencidos.html' %}

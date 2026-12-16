@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <title>Pedido {{ documento.tipo_nome }}</title>
+    <style>
+        :root { color-scheme: only light; }
+        html { color-scheme: only light; background: #fff; }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: Arial, Helvetica, sans-serif;
+            font-size: 9.5pt;
+            color: #000;
+            background: #fff;
+        }
+
+        .page {
+            width: 100%;
+            padding: 0;
+            background: #fff;
+            color: #000;
+        }
+
+        .cabecalho {
+            display: table;
+            width: 100%;
+            border-bottom: 2px solid #047857;
+            padding-bottom: 8px;
+            margin-bottom: 12px;
+        }
+
+        .cabecalho-logo,
+        .cabecalho-texto,
+        .cabecalho-meta {
+            display: table-cell;
+            vertical-align: middle;
+        }
+
+        .cabecalho-logo { width: 72px; padding-right: 12px; }
+
+        .cabecalho img {
+            height: 56px;
+            width: auto;
+            max-width: 72px;
+            object-fit: contain;
+            display: block;
+        }
+
+        .cabecalho-texto h1 {
+            font-size: 14pt;
+            font-weight: bold;
+            color: #047857;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+
+        .cabecalho-texto p {
+            font-size: 8.5pt;
+            color: #333;
+            margin-top: 2px;
+        }
+
+        .cabecalho-meta {
+            text-align: right;
+            font-size: 8.5pt;
+            color: #222;
+            white-space: nowrap;
+            width: 150px;
+        }
+
+        h2 {
+            font-size: 10.5pt;
+            color: #047857;
+            margin: 14px 0 6px;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+
+        table.dados {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+            margin-bottom: 6px;
+        }
+
+        table.dados thead th {
+            background: #047857;
+            color: #fff;
+            padding: 5px 6px;
+            text-align: left;
+            font-size: 8pt;
+            font-weight: bold;
+            border: 1px solid #025c44;
+        }
+
+        table.dados tbody td,
+        table.dados tfoot td {
+            padding: 4px 6px;
+            font-size: 8.5pt;
+            border: 1px solid #bbb;
+            vertical-align: top;
+            color: #000;
+            background: #fff;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
+        }
+
+        table.dados tbody tr:nth-child(even) td { background: #f0fdf4; }
+
+        table.dados tfoot td {
+            background: #ecfdf5;
+            font-weight: bold;
+            border-top: 2px solid #047857;
+        }
+
+        .num { text-align: right; white-space: nowrap; }
+        .centro { text-align: center; }
+
+        .sub {
+            display: block;
+            font-size: 7.5pt;
+            color: #444;
+            margin-top: 1px;
+        }
+
+        .nf {
+            display: inline-block;
+            font-size: 7.5pt;
+            color: #333;
+            background: #f3f4f6;
+            border: 1px solid #d1d5db;
+            border-radius: 3px;
+            padding: 0 4px;
+            margin-top: 2px;
+        }
+
+        .rodape {
+            margin-top: 12px;
+            border-top: 1px solid #ccc;
+            padding-top: 8px;
+            font-size: 8.5pt;
+            color: #222;
+        }
+
+        .rodape span { display: inline-block; margin-right: 16px; margin-bottom: 3px; }
+        .rodape strong { color: #047857; }
+
+        .nota {
+            margin-top: 8px;
+            font-size: 8pt;
+            color: #555;
+        }
+
+        @page {
+            size: A4 portrait;
+            margin: 12mm 10mm 14mm 10mm;
+            @bottom-right {
+                content: "Pág. " counter(page) " / " counter(pages);
+                font-family: Arial, Helvetica, sans-serif;
+                font-size: 8pt;
+                color: #555;
+            }
+        }
+
+        table.dados thead { display: table-header-group; }
+        table.dados tr { page-break-inside: avoid; break-inside: avoid; }
+    </style>
+</head>
+<body>
+<div class="page">
+    <div class="cabecalho">
+        <div class="cabecalho-logo">
+            <img src="{{ url_for('static', filename='images/logo_menino_do_alho_amarelo1.jpeg') }}"
+                 alt="{{ nome_empresa }}">
+        </div>
+        <div class="cabecalho-texto">
+            <h1>Pedido de {{ documento.tipo_nome }}</h1>
+            <p>{{ nome_empresa }}{% if cnpj_empresa %} · {{ cnpj_empresa }}{% endif %}</p>
+            <p>Fornecedor: {{ fornecedores_pedido|join(' · ') }}</p>
+        </div>
+        <div class="cabecalho-meta">
+            <p><strong>Emissão:</strong> {{ documento.data_emissao_fmt }}</p>
+            <p><strong>Pedidos:</strong> {{ documento.pedidos }}</p>
+            <p><strong>Quantidade:</strong> {{ documento.quantidade }}</p>
+        </div>
+    </div>
+
+    {% macro tabela_resumo(itens, quantidade, valor_fmt) %}
+    <table class="dados">
+        <thead>
+            <tr>
+                <th style="width:58%">Produto</th>
+                <th class="num" style="width:16%">Qtd</th>
+                <th class="num" style="width:26%">Valor</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in itens %}
+            <tr>
+                <td>{{ item.produto }}</td>
+                <td class="num">{{ item.quantidade }}</td>
+                <td class="num">{{ item.valor_fmt }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+        <tfoot>
+            <tr>
+                <td>Total</td>
+                <td class="num">{{ quantidade }}</td>
+                <td class="num">{{ valor_fmt }}</td>
+            </tr>
+        </tfoot>
+    </table>
+    {% endmacro %}
+
+    <h2>Resumo consolidado</h2>
+    {{ tabela_resumo(documento.resumo, documento.quantidade, documento.valor_fmt) }}
+
+    {% for grupo in documento.grupos %}
+    <h2>{% if documento.grupos|length > 1 %}{{ grupo.fornecedor }}{% else %}Pedidos — {{ grupo.fornecedor }}{% endif %}</h2>
+    {% if documento.grupos|length > 1 %}
+    {{ tabela_resumo(grupo.resumo, grupo.quantidade, grupo.valor_fmt) }}
+    {% endif %}
+    <table class="dados">
+        <thead>
+            <tr>
+                <th style="width:14%">Data</th>
+                <th style="width:28%">Cliente</th>
+                <th style="width:28%">Produto</th>
+                <th class="num" style="width:8%">Qtd</th>
+                <th class="num" style="width:11%">Preço</th>
+                <th class="num" style="width:11%">Total</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for linha in grupo.linhas %}
+            <tr>
+                <td>{{ linha.data_fmt }}</td>
+                <td>
+                    <strong>{{ linha.cliente }}</strong>
+                    {% if linha.cidade %}<span class="sub">{{ linha.cidade }}</span>{% endif %}
+                    {% if linha.endereco %}<span class="sub">{{ linha.endereco }}</span>{% endif %}
+                    {% if linha.nf %}<span class="nf">NF {{ linha.nf }}</span>{% endif %}
+                </td>
+                <td>{{ linha.produto }}</td>
+                <td class="num">{{ linha.quantidade }}</td>
+                <td class="num">{{ linha.preco_fmt }}</td>
+                <td class="num">{{ linha.total_fmt }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+        <tfoot>
+            <tr>
+                <td colspan="3">Total {{ grupo.fornecedor }}</td>
+                <td class="num">{{ grupo.quantidade }}</td>
+                <td></td>
+                <td class="num">{{ grupo.valor_fmt }}</td>
+            </tr>
+        </tfoot>
+    </table>
+    {% endfor %}
+
+    <div class="rodape">
+        <span>Pedidos: <strong>{{ documento.pedidos }}</strong></span>
+        <span>Itens: <strong>{{ documento.itens }}</strong></span>
+        <span>Quantidade: <strong>{{ documento.quantidade }}</strong></span>
+        <span>Valor: <strong>{{ documento.valor_fmt }}</strong></span>
+    </div>
+    {% if documento.perdas_omitidas == 1 %}
+    <p class="nota">1 item de perda não entra neste pedido.</p>
+    {% elif documento.perdas_omitidas > 1 %}
+    <p class="nota">{{ documento.perdas_omitidas }} itens de perda não entram neste pedido.</p>
+    {% endif %}
+</div>
+</body>
+</html>

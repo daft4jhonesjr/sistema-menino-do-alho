@@ -19,6 +19,7 @@ Rotas extraídas do legado ``app.py`` (Fase 3 da refatoração):
     * POST /venda/atualizar_status/<id_venda>       atualizar_status_venda
     * POST /vendas/<id>/atualizar_situacao_rapida   atualizar_situacao_rapida
     * GET  /venda/recibo/<id>                       recibo_venda
+    * POST /vendas/pedidos-selecionados/pdf         pdf_pedidos_selecionados
     * GET  /api/pedidos                             api_pedidos
     * POST /api/vendas/<id>/desvincular/<tipo>      desvincular_documento_rapido
     * POST /api/vendas/sincronizar_transferencias   sincronizar_transferencias
@@ -125,6 +126,12 @@ from services.fornecedor_pedido import (
     expr_eh_fornecedor_pedido,
     faturadora_eh_pedido,
     nomes_fornecedores_pedido,
+)
+from services.pedido_consolidado import (
+    montar_documento_pedido,
+    nome_arquivo_pedido_pdf,
+    nomes_fornecedores_modelo_pedido,
+    parse_ids_selecionados,
 )
 from services.vendas_services import (
     _vendas_do_pedido, _apagar_lancamentos_caixa_por_vendas,
@@ -1468,6 +1475,34 @@ def _resolver_tipo_filtro_vendas():
     if not tipo_filtro or tipo_filtro == 'GERAL':
         return 'GERAL'
     return tipo_filtro
+
+
+def _nomes_fornecedores_pedido_do_tipo(tipo_filtro):
+    """Fornecedores com modelo PEDIDO vinculados ao tipo da empresa logada.
+
+    Lista vazia em GERAL, tipo inexistente ou tipo só de estoque. A listagem
+    usa o resultado para mostrar o botão do PDF; a rota do PDF recusa o
+    download quando a lista volta vazia.
+    """
+    nome = (tipo_filtro or '').strip().upper()
+    if not nome or nome == 'GERAL':
+        return []
+    eid = empresa_id_atual()
+    if not eid:
+        return []
+    tipo = (
+        TipoProduto.query
+        .filter(TipoProduto.empresa_id == eid)
+        .filter(func.upper(func.trim(TipoProduto.nome)) == nome)
+        .options(selectinload(TipoProduto.fornecedores))
+        .first()
+    )
+    if tipo is None:
+        return []
+    return nomes_fornecedores_modelo_pedido(
+        list(getattr(tipo, 'fornecedores', None) or []),
+        empresa_id=eid,
+    )
 
 
 def normalizar_texto_busca(texto):
@@ -3029,6 +3064,7 @@ def listar_vendas():
         todas_frases=[{"texto": t, "autor": a} for t, a in FRASES],
         fornecedores=fornecedores,
         fornecedores_operacao=fornecedores_operacao,
+        is_tipo_pedido=bool(_nomes_fornecedores_pedido_do_tipo(tipo_filtro)),
     )
 
 
@@ -5357,6 +5393,108 @@ def recibo_venda_pdf(id):
     inline = request.args.get('inline', '').strip().lower() in ('1', 'true', 'yes', 'sim')
     disposicao = 'inline' if inline else 'attachment'
     response.headers['Content-Disposition'] = f'{disposicao}; filename="{nome_arquivo}"'
+    return response
+
+
+def _erro_pdf_pedido(mensagem, status):
+    resp = make_response(mensagem, status)
+    resp.headers['Content-Type'] = 'text/plain; charset=utf-8'
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+def _ids_brutos_pdf_pedido():
+    if request.form:
+        lista = request.form.getlist('ids')
+        if len(lista) > 1:
+            return lista
+        if lista and str(lista[0]).strip():
+            return lista[0]
+    if request.is_json:
+        corpo = request.get_json(silent=True) or {}
+        if 'ids' in corpo:
+            return corpo.get('ids')
+    return request.args.get('ids')
+
+
+def _tipo_pdf_pedido():
+    tipo = (request.form.get('tipo') or '').strip()
+    if not tipo and request.is_json:
+        corpo = request.get_json(silent=True) or {}
+        tipo = str(corpo.get('tipo') or '').strip()
+    if not tipo:
+        tipo = (request.args.get('tipo') or '').strip()
+    return tipo.upper()[:100]
+
+
+@vendas_bp.route('/vendas/pedidos-selecionados/pdf', methods=['POST'])
+def pdf_pedidos_selecionados():
+    """Baixa um PDF consolidado dos pedidos marcados na listagem.
+
+    Só responde quando o tipo informado tem fornecedor com modelo PEDIDO
+    na empresa logada. Perdas e itens de outro tipo ficam de fora.
+    """
+    try:
+        ids = parse_ids_selecionados(_ids_brutos_pdf_pedido())
+    except ValueError as exc:
+        return _erro_pdf_pedido(str(exc), 400)
+    if not ids:
+        return _erro_pdf_pedido('Selecione ao menos um pedido.', 400)
+
+    tipo_nome = _tipo_pdf_pedido()
+    nomes = _nomes_fornecedores_pedido_do_tipo(tipo_nome)
+    if not nomes:
+        return _erro_pdf_pedido(
+            'Este tipo de produto não opera no modelo Pedido.',
+            400,
+        )
+
+    vendas = (
+        query_tenant(Venda)
+        .options(joinedload(Venda.cliente), joinedload(Venda.produto))
+        .filter(Venda.id.in_(ids))
+        .all()
+    )
+    documento = montar_documento_pedido(vendas, tipo_nome, hoje=get_hoje_brasil())
+    if documento is None:
+        return _erro_pdf_pedido(
+            'Nenhum item de venda deste tipo para incluir no PDF. Itens de perda ficam de fora.',
+            400,
+        )
+
+    try:
+        from weasyprint import HTML as _WP_HTML  # noqa: N811
+    except ImportError:
+        return _erro_pdf_pedido(
+            'Geração de PDF indisponível: instale weasyprint '
+            '(pip install weasyprint) e as dependências de sistema (pango).',
+            501,
+        )
+
+    empresa = getattr(current_user, 'empresa', None)
+    nome_empresa = (getattr(empresa, 'nome_fantasia', None) or '').strip() or 'Menino do Alho'
+    cnpj_empresa = (getattr(empresa, 'cnpj', None) or '').strip()
+    try:
+        html_string = render_template(
+            'vendas/pedido_consolidado.html',
+            nome_empresa=nome_empresa,
+            cnpj_empresa=cnpj_empresa,
+            fornecedores_pedido=nomes,
+            documento=documento,
+        )
+        pdf_bytes = _WP_HTML(string=html_string, base_url=request.url_root).write_pdf()
+    except Exception:
+        current_app.logger.exception('Falha ao gerar PDF consolidado de pedidos')
+        return _erro_pdf_pedido('Não foi possível gerar o PDF.', 500)
+
+    nome_arquivo = nome_arquivo_pedido_pdf(documento['tipo_nome'], documento['data_emissao'])
+    response = make_response(pdf_bytes)
+    response.headers['Content-Type'] = 'application/pdf'
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Content-Disposition'] = (
+        f'attachment; filename="{nome_arquivo}"; '
+        f"filename*=UTF-8''{urllib.parse.quote(nome_arquivo)}"
+    )
     return response
 
 
