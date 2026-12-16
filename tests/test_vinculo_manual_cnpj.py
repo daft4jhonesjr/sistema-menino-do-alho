@@ -113,11 +113,17 @@ class TestHistoricoBuscaTemplate(unittest.TestCase):
             acao_filtro='VINCULAR',
             usuario_filtro='',
             busca_filtro='13070',
+            cliente_id_filtro=9,
+            cliente_nome_filtro='CA_RIBEIRO',
             todos_usuarios=[],
         )
-        self.assertIn('name="q"', html)
+        self.assertIn('name="busca"', html)
+        self.assertIn('name="cliente_id"', html)
         self.assertIn('value="13070"', html)
+        self.assertIn('value="CA_RIBEIRO"', html)
+        self.assertIn('value="9"', html)
         self.assertIn('VINCULAR', html)
         self.assertIn('AUTO_VINCULO', html)
-        self.assertIn('q=13070', html)
-        self.assertIn('13070', html)
+        self.assertIn('busca=13070', html)
+        self.assertIn('cliente_id=9', html)
+        self.assertIn('/api/clientes/buscar', html)

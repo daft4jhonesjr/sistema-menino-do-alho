@@ -4148,6 +4148,30 @@ def processar_carrinho():
         herdar_documentos_transferencia(vendas_criadas)
         db.session.commit()
         limpar_cache_dashboard()
+        try:
+            for venda_criada in vendas_criadas:
+                nome_cli = (
+                    venda_criada.cliente.nome_cliente
+                    if venda_criada.cliente and (venda_criada.cliente.nome_cliente or '').strip()
+                    else (venda_criada.cliente_avulso or '—')
+                )
+                nome_prod = (
+                    venda_criada.produto.nome_produto
+                    if venda_criada.produto and (venda_criada.produto.nome_produto or '').strip()
+                    else '—'
+                )
+                registrar_log(
+                    'CRIAR',
+                    'VENDAS',
+                    (
+                        f"Venda #{venda_criada.id} — {venda_criada.quantidade_venda} un. de {nome_prod} "
+                        f"para {nome_cli}. NF: {venda_criada.nf or '-'}, "
+                        f"Total: R$ {venda_criada.calcular_total():.2f}, Situação: {venda_criada.situacao}. "
+                        f"Cliente: {nome_cli}."
+                    ),
+                )
+        except Exception:
+            current_app.logger.exception('[processar_carrinho] Falha ao gravar log de criação')
         msg_ok = f'{processados} venda(s) registrada(s) com sucesso.'
         return jsonify(ok=True, success=True, mensagem=msg_ok, processados=processados)
     except ValueError as e:
@@ -4211,6 +4235,7 @@ def venda_adicionar_item():
         flash(str(e_fifo), 'error')
         return redirect(url_for('vendas.listar_vendas'))
 
+    novas_linhas = []
     for lote, qtd_lote in alocacoes:
         nova_venda_obj = Venda(
             cliente_id=venda_existente.cliente_id,
@@ -4228,10 +4253,30 @@ def venda_adicionar_item():
             empresa_id=empresa_id_atual(),
         )
         db.session.add(nova_venda_obj)
+        novas_linhas.append((nova_venda_obj, lote))
     db.session.flush()
     herdar_documentos_transferencia([venda_existente])
     db.session.commit()
     limpar_cache_dashboard()
+    nome_cli_item = (
+        venda_existente.cliente.nome_cliente
+        if venda_existente.cliente and (venda_existente.cliente.nome_cliente or '').strip()
+        else (venda_existente.cliente_avulso or '—')
+    )
+    try:
+        for nova_venda_obj, lote in novas_linhas:
+            nome_prod = (getattr(lote, 'nome_produto', None) or '').strip() or '—'
+            registrar_log(
+                'CRIAR',
+                'VENDAS',
+                (
+                    f"Venda #{nova_venda_obj.id} — {nova_venda_obj.quantidade_venda} un. de {nome_prod} "
+                    f"adicionada ao pedido. NF: {nova_venda_obj.nf or '-'}, "
+                    f"Total: R$ {nova_venda_obj.calcular_total():.2f}. Cliente: {nome_cli_item}."
+                ),
+            )
+    except Exception:
+        current_app.logger.exception('[venda_adicionar_item] Falha ao gravar log de criação')
     flash('Produto adicionado ao pedido com sucesso!', 'success')
     return redirect(url_for('vendas.listar_vendas'))
 
@@ -4480,14 +4525,22 @@ def trocar_item_venda():
         if novo_item is not None:
             _resincronizar_pagamento_venda(novo_item)
 
+        nome_cli_troca = (
+            item.cliente.nome_cliente
+            if item.cliente and (item.cliente.nome_cliente or '').strip()
+            else (item.cliente_avulso or '—')
+        )
         db.session.commit()
         limpar_cache_dashboard()
         try:
             registrar_log(
                 'EDITAR',
                 'VENDAS',
-                f'Troca de mercadoria: {qtd_troca} cx do item #{item.id} '
-                f'para lote #{novo_produto.id} ({novo_produto.nome_produto}).',
+                (
+                    f'Troca de mercadoria: {qtd_troca} cx do item #{item.id} '
+                    f'para lote #{novo_produto.id} ({novo_produto.nome_produto}). '
+                    f'Cliente: {nome_cli_troca}.'
+                ),
             )
         except Exception:
             pass
@@ -4893,6 +4946,19 @@ def excluir_item_venda(id):
     venda = query_tenant(Venda).filter_by(id=id).first_or_404()
     if not _usuario_pode_gerenciar_venda(venda):
         return _resposta_sem_permissao()
+    nome_cli_exclusao = (
+        venda.cliente.nome_cliente
+        if venda.cliente and (venda.cliente.nome_cliente or '').strip()
+        else (venda.cliente_avulso or '—')
+    )
+    nome_prod_exclusao = venda.produto.nome_produto if venda.produto else '—'
+    qtd_exclusao = venda.quantidade_venda
+    nf_exclusao = venda.nf or '-'
+    try:
+        total_exclusao = venda.calcular_total()
+    except Exception:
+        total_exclusao = Decimal('0')
+    id_exclusao = venda.id
     try:
         # Coleta metadados Cloudinary ANTES dos locks; delete na nuvem só após commit.
         cloudinary_alvos = []
@@ -4914,6 +4980,15 @@ def excluir_item_venda(id):
                 url=alvo.get('url'),
                 resource_type='raw',
             )
+
+        registrar_log(
+            'EXCLUIR',
+            'VENDAS',
+            (
+                f"Item excluído — Venda #{id_exclusao}, {qtd_exclusao} un. de {nome_prod_exclusao}, "
+                f"NF: {nf_exclusao}, Total: R$ {total_exclusao:.2f}. Cliente: {nome_cli_exclusao}."
+            ),
+        )
 
         if _is_ajax():
             return jsonify(ok=True, mensagem='Item removido com sucesso.')
@@ -6358,10 +6433,25 @@ def desvincular_documento_rapido(id, tipo_documento):
 
         db.session.commit()
         limpar_cache_dashboard()
+        nomes_arquivo = []
+        for doc in documentos_afetados:
+            bruto = (doc.caminho_arquivo or doc.url_arquivo or '').strip()
+            nome_arq = os.path.basename(bruto) if bruto else f'documento #{doc.id}'
+            if nome_arq and nome_arq not in nomes_arquivo:
+                nomes_arquivo.append(nome_arq)
+        arquivo = ', '.join(nomes_arquivo) if nomes_arquivo else 'nenhum arquivo localizado'
+        nome_cli_desv = (
+            venda.cliente.nome_cliente
+            if venda.cliente and (venda.cliente.nome_cliente or '').strip()
+            else (getattr(venda, 'cliente_avulso', None) or '—')
+        )
         registrar_log(
-            'EDITAR',
-            'VENDAS',
-            f"Desvinculou {'boleto' if is_boleto else 'NF'} do pedido venda#{id}.",
+            'DESVINCULAR',
+            'DOCUMENTOS',
+            (
+                f"Desvinculou {'boleto' if is_boleto else 'NF'} da Venda #{venda.id}. "
+                f"Arquivo: {arquivo}. Cliente: {nome_cli_desv}."
+            ),
         )
     except Exception as e:
         db.session.rollback()
@@ -6399,13 +6489,38 @@ def vendas_deletar_massa():
         return jsonify({'ok': False, 'mensagem': 'IDs inválidos.'}), 400
     if not ids:
         return jsonify({'ok': False, 'mensagem': 'Nenhum ID informado.'}), 400
-    vendas = query_tenant(Venda).filter(Venda.id.in_(ids)).all()
+    vendas = (
+        query_tenant(Venda)
+        .options(joinedload(Venda.cliente), joinedload(Venda.produto))
+        .filter(Venda.id.in_(ids))
+        .all()
+    )
     if not vendas:
         return jsonify({'ok': False, 'mensagem': 'Nenhum registro encontrado.'}), 404
     if len(vendas) != len(ids):
         return jsonify({'ok': False, 'mensagem': 'Alguns IDs não existem. Nenhuma exclusão realizada.'}), 400
     try:
         logs = []
+        detalhes_exclusao = []
+        for v in vendas:
+            nome_cli = (
+                v.cliente.nome_cliente
+                if v.cliente and (v.cliente.nome_cliente or '').strip()
+                else (v.cliente_avulso or '—')
+            )
+            nome_prod = v.produto.nome_produto if v.produto else '—'
+            try:
+                total_linha = v.calcular_total()
+            except Exception:
+                total_linha = Decimal(str(v.preco_venda or 0)) * Decimal(str(v.quantidade_venda or 0))
+            detalhes_exclusao.append((
+                v.id,
+                nome_cli,
+                v.quantidade_venda,
+                nome_prod,
+                v.nf or '-',
+                total_linha,
+            ))
         lancamentos_removidos = _apagar_lancamentos_caixa_por_vendas(vendas)
         for v in vendas:
             produto = v.produto if v.produto_id else None
@@ -6421,6 +6536,15 @@ def vendas_deletar_massa():
         limpar_cache_dashboard()
         for msg in logs:
             current_app.logger.info(msg)
+        for vid, nome_cli, qtd, nome_prod, nf_linha, total_linha in detalhes_exclusao:
+            registrar_log(
+                'EXCLUIR',
+                'VENDAS',
+                (
+                    f"Item excluído — Venda #{vid}, {qtd} un. de {nome_prod}, "
+                    f"NF: {nf_linha}, Total: R$ {total_linha:.2f}. Cliente: {nome_cli}."
+                ),
+            )
         return jsonify({'ok': True, 'mensagem': f'{len(vendas)} registro(s) excluído(s). Estoque restaurado e {lancamentos_removidos} lançamento(s) de caixa removido(s).', 'excluidos': len(vendas)})
     except Exception as e:
         db.session.rollback()

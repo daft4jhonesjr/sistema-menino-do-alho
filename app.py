@@ -7150,6 +7150,53 @@ def get_config(empresa_id=None):
 
 
 
+def _ilike_descricao_log(texto):
+    """``ILIKE`` literal da descrição. Escapa ``%``, ``_`` e ``\\``."""
+    escapado = (
+        str(texto or '')
+        .replace('\\', '\\\\')
+        .replace('%', '\\%')
+        .replace('_', '\\_')
+    )
+    return LogAtividade.descricao.ilike(f'%{escapado}%', escape='\\')
+
+
+def _condicoes_log_menciona_vendas(ids_venda):
+    """Logs que citam ``Venda #id`` ou ``venda#id``, sem casar um id dentro de outro.
+
+    No Postgres um único regex cobre a lista. Nos demais dialetos, cada id
+    vira ``ILIKE`` com um caractere seguinte que não é dígito.
+    """
+    ids = []
+    for vid in ids_venda or []:
+        try:
+            ids.append(int(vid))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return []
+    try:
+        dialeto = (db.engine.dialect.name or '').lower()
+    except Exception:
+        dialeto = ''
+    if dialeto.startswith('postgres'):
+        alternados = '|'.join(str(vid) for vid in ids)
+        padrao = rf'(?i)venda\s*#\s*({alternados})([^0-9]|$)'
+        return [LogAtividade.descricao.op('~')(padrao)]
+    condicoes = []
+    for vid in ids:
+        for trecho in (f'%Venda #{vid}', f'%venda#{vid}', f'%venda #{vid}'):
+            condicoes.append(or_(
+                LogAtividade.descricao.ilike(f'{trecho} %'),
+                LogAtividade.descricao.ilike(f'{trecho}.%'),
+                LogAtividade.descricao.ilike(f'{trecho},%'),
+                LogAtividade.descricao.ilike(f'{trecho})%'),
+                LogAtividade.descricao.ilike(f'{trecho}—%'),
+                LogAtividade.descricao.ilike(trecho),
+            ))
+    return condicoes
+
+
 @app.route('/historico')
 @login_required
 @tenant_required
@@ -7165,6 +7212,7 @@ def historico_atividades():
         modulo: Filtrar por módulo (VENDAS, CLIENTES, PRODUTOS, USUARIOS, DOCUMENTOS).
         acao: Filtrar por ação (CRIAR, EDITAR, EXCLUIR, VINCULAR, DESVINCULAR, AUTO_VINCULO).
         usuario_id: Filtrar por usuário específico.
+        cliente_id: Cliente do tenant. Casa nome, razão social e ``Venda #id`` / ``venda#id``.
         q / busca: Trecho da descrição (id da venda, NF, cliente).
         pagina: Número da página (paginação).
 
@@ -7176,6 +7224,8 @@ def historico_atividades():
     acao_filtro = request.args.get('acao', '')
     usuario_filtro = request.args.get('usuario_id', '', type=str)
     busca_filtro = (request.args.get('q') or request.args.get('busca') or '').strip()[:200]
+    cliente_id_filtro = request.args.get('cliente_id', type=int)
+    cliente_nome_filtro = ''
 
     # Escopo tenant: ids dos usuarios da propria empresa
     ids_do_tenant = [
@@ -7196,13 +7246,34 @@ def historico_atividades():
         uid_req = int(usuario_filtro)
         if uid_req in ids_do_tenant:
             query = query.filter(LogAtividade.usuario_id == uid_req)
+    if cliente_id_filtro:
+        cliente_filtro = query_tenant(Cliente).filter_by(id=cliente_id_filtro).first()
+        if cliente_filtro is None:
+            cliente_id_filtro = None
+        else:
+            cliente_nome_filtro = (cliente_filtro.nome_cliente or '').strip()
+            condicoes_cliente = []
+            if cliente_nome_filtro:
+                condicoes_cliente.append(_ilike_descricao_log(cliente_nome_filtro))
+            razao_filtro = (cliente_filtro.razao_social or '').strip()
+            if razao_filtro and razao_filtro.casefold() != cliente_nome_filtro.casefold():
+                condicoes_cliente.append(_ilike_descricao_log(razao_filtro))
+            ids_vendas_cliente = [
+                vid
+                for (vid,) in db.session.query(Venda.id)
+                .filter(
+                    Venda.cliente_id == cliente_filtro.id,
+                    Venda.empresa_id == empresa_id_atual(),
+                )
+                .all()
+            ]
+            condicoes_cliente.extend(_condicoes_log_menciona_vendas(ids_vendas_cliente))
+            if condicoes_cliente:
+                query = query.filter(or_(*condicoes_cliente))
+            else:
+                query = query.filter(db.false())
     if busca_filtro:
-        escapado = (
-            busca_filtro.replace('\\', '\\\\')
-            .replace('%', '\\%')
-            .replace('_', '\\_')
-        )
-        query = query.filter(LogAtividade.descricao.ilike(f'%{escapado}%', escape='\\'))
+        query = query.filter(_ilike_descricao_log(busca_filtro))
 
     query = query.order_by(LogAtividade.data_hora.desc())
     total = query.count()
@@ -7234,6 +7305,8 @@ def historico_atividades():
         acao_filtro=acao_filtro,
         usuario_filtro=usuario_filtro,
         busca_filtro=busca_filtro,
+        cliente_id_filtro=cliente_id_filtro,
+        cliente_nome_filtro=cliente_nome_filtro,
         todos_usuarios=todos_usuarios,
     )
 

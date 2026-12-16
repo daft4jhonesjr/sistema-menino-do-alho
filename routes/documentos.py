@@ -2219,11 +2219,19 @@ def desvincular_documento_venda(venda_id):
         if nome and nome not in nomes_arquivo:
             nomes_arquivo.append(nome)
     arquivo = ', '.join(nomes_arquivo) if nomes_arquivo else 'nenhum arquivo localizado'
+    nome_cli_desv = (
+        venda.cliente.nome_cliente
+        if venda.cliente and (venda.cliente.nome_cliente or '').strip()
+        else '—'
+    )
     from app import registrar_log
     registrar_log(
         'DESVINCULAR',
         'DOCUMENTOS',
-        f"Desvinculou {tipo} da Venda #{venda.id}. Arquivo: {arquivo}.",
+        (
+            f"Desvinculou {tipo} da Venda #{venda.id}. Arquivo: {arquivo}. "
+            f"Cliente: {nome_cli_desv}."
+        ),
     )
 
     msg = 'Boleto desvinculado do pedido.' if tipo == 'BOLETO' else 'Nota fiscal desvinculada do pedido.'
