@@ -1554,6 +1554,11 @@ def bulk_delete_produtos():
         id_ for id_ in ids
         if id_ in produtos_por_id and id_ not in ids_com_venda
     ]
+    nomes_excluir = {
+        id_: (produtos_por_id[id_].nome_produto or '—')
+        for id_ in ids_para_excluir
+    }
+    excluidos_log = []
 
     # Limpeza Cloudinary + enfileiramento para deleção em lote
     for id_ in ids_para_excluir:
@@ -1571,6 +1576,10 @@ def bulk_delete_produtos():
         try:
             db.session.commit()           # 1 único commit para todos
             excluidos = len(ids_para_excluir)
+            excluidos_log = [
+                f"Produto #{id_} ({nomes_excluir.get(id_, '—')})"
+                for id_ in ids_para_excluir
+            ]
             limpar_cache_dashboard()
         except IntegrityError:
             # Fallback raro: algum produto ganhou venda entre a checagem e o commit.
@@ -1584,11 +1593,16 @@ def bulk_delete_produtos():
                     db.session.delete(produto)
                     db.session.commit()
                     excluidos += 1
+                    excluidos_log.append(f"Produto #{id_} ({nomes_excluir.get(id_, '—')})")
                 except IntegrityError:
                     db.session.rollback()
                     ids_erro.append(id_)
             if excluidos > 0:
                 limpar_cache_dashboard()
+
+    if excluidos_log:
+        from app import texto_exclusao_massa
+        registrar_log('EXCLUIR', 'PRODUTOS', texto_exclusao_massa('produtos', excluidos_log))
 
     if ids_erro and not excluidos:
         return jsonify({

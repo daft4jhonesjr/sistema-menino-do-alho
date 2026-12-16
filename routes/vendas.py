@@ -6692,7 +6692,16 @@ def vendas_deletar_massa():
         limpar_cache_dashboard()
         for msg in logs:
             current_app.logger.info(msg)
+        from app import texto_exclusao_massa
+        resumo_massa = []
         for vid, nome_cli, qtd, nome_prod, nf_linha, total_linha in detalhes_exclusao:
+            try:
+                num = float(total_linha or 0)
+            except (TypeError, ValueError):
+                num = 0.0
+            moeda = f'{abs(num):,.2f}'.replace(',', 'X').replace('.', ',').replace('X', '.')
+            moeda = ('-R$ ' if num < 0 else 'R$ ') + moeda
+            resumo_massa.append(f"Venda #{vid} ({nome_cli}, {moeda})")
             registrar_log(
                 'EXCLUIR',
                 'VENDAS',
@@ -6701,6 +6710,9 @@ def vendas_deletar_massa():
                     f"NF: {nf_linha}, Total: R$ {total_linha:.2f}. Cliente: {nome_cli}."
                 ),
             )
+        texto_massa = texto_exclusao_massa('pedidos', resumo_massa)
+        if texto_massa:
+            registrar_log('EXCLUIR', 'VENDAS', texto_massa)
         return jsonify({'ok': True, 'mensagem': f'{len(vendas)} registro(s) excluído(s). Estoque restaurado e {lancamentos_removidos} lançamento(s) de caixa removido(s).', 'excluidos': len(vendas)})
     except Exception as e:
         db.session.rollback()

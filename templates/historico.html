@@ -92,7 +92,7 @@
         <select id="filtro-modulo" name="modulo"
                 class="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm px-3 py-2 focus:ring-2 focus:ring-emerald-500 focus:border-transparent">
           <option value="">Todos</option>
-          {% for m in ['VENDAS', 'CLIENTES', 'PRODUTOS', 'USUARIOS', 'DOCUMENTOS', 'BACKUP'] %}
+          {% for m in ['VENDAS', 'DOCUMENTOS', 'CAIXA', 'PRODUTOS', 'CLIENTES', 'LOGISTICA', 'USUARIOS', 'CONFIGURACOES', 'SISTEMA', 'BACKUP'] %}
           <option value="{{ m }}" {% if modulo_filtro == m %}selected{% endif %}>{{ m }}</option>
           {% endfor %}
         </select>

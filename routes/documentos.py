@@ -571,6 +571,7 @@ def deletar_arquivos_massa():
 
     try:
         eid_fb = empresa_id_atual()
+        apagados = []
         for documento in documentos:
             venda_em_uso = _venda_referencia_arquivo_documento(
                 documento, empresa_id_fallback=eid_fb,
@@ -598,10 +599,19 @@ def deletar_arquivos_massa():
                         current_app.logger.warning(
                             f"Não foi possível remover arquivo local {caminho_abs}: {ex}"
                         )
+            nome_arq = os.path.basename(
+                (documento.caminho_arquivo or documento.url_arquivo or '').strip()
+            ) or 'arquivo'
+            apagados.append(
+                f"Documento #{documento.id} (NF: {documento.numero_nf or 'S/N'}, {nome_arq})"
+            )
             db.session.delete(documento)
 
         db.session.commit()
         limpar_cache_dashboard()
+        if apagados:
+            from app import registrar_log, texto_exclusao_massa
+            registrar_log('EXCLUIR', 'DOCUMENTOS', texto_exclusao_massa('documentos', apagados))
         return jsonify(ok=True, status='sucesso', mensagem='Documentos excluídos com sucesso.', total=len(documentos))
     except Exception as e:
         db.session.rollback()
@@ -1622,6 +1632,7 @@ def admin_arquivos_deletar_massa():
         docs = query_documentos_tenant().filter(Documento.id.in_(ids)).all()
         removidos = 0
         preservados = 0
+        apagados = []
         eid_fb = empresa_id_atual()
         for d in docs:
             venda_em_uso = _venda_referencia_arquivo_documento(
@@ -1640,9 +1651,14 @@ def admin_arquivos_deletar_massa():
                     cloudinary.uploader.destroy(d.public_id, resource_type='raw', timeout=_EXTERNAL_TIMEOUT)
                 except Exception as ex:
                     current_app.logger.error(f"Erro ao excluir do Cloudinary {d.public_id}: {ex}")
+            nome_arq = os.path.basename((d.caminho_arquivo or d.url_arquivo or '').strip()) or 'arquivo'
+            apagados.append(f"Documento #{d.id} (NF: {d.numero_nf or 'S/N'}, {nome_arq})")
             db.session.delete(d)
             removidos += 1
         db.session.commit()
+        if apagados:
+            from app import registrar_log, texto_exclusao_massa
+            registrar_log('EXCLUIR', 'DOCUMENTOS', texto_exclusao_massa('documentos', apagados))
         if preservados and removidos:
             flash(
                 f'{removidos} documento(s) excluído(s); {preservados} preservado(s) '

@@ -1322,12 +1322,22 @@ def bulk_delete_clientes():
     if not ids:
         return jsonify({'ok': False, 'mensagem': 'Nenhum ID informado.'}), 400
     try:
+        apagados = []
         for id_ in ids:
             cliente = query_tenant(Cliente).filter_by(id=id_).first()
             if cliente:
+                apagados.append(
+                    f"Cliente #{cliente.id} ({(cliente.nome_cliente or '—').strip() or '—'})"
+                )
                 db.session.delete(cliente)
         db.session.commit()
-        return jsonify({'ok': True, 'mensagem': f'{len(ids)} cliente(s) excluído(s) com sucesso.', 'excluidos': len(ids)})
+        if apagados:
+            from app import texto_exclusao_massa
+            registrar_log(
+                'EXCLUIR', 'CLIENTES',
+                texto_exclusao_massa('clientes', apagados),
+            )
+        return jsonify({'ok': True, 'mensagem': f'{len(apagados)} cliente(s) excluído(s) com sucesso.', 'excluidos': len(apagados)})
     except Exception as e:
         db.session.rollback()
         return erro_json(

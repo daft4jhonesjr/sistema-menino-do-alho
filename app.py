@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, send_file, send_from_directory, Response, current_app
+from flask import Flask, g, render_template, request, redirect, url_for, flash, jsonify, session, send_file, send_from_directory, Response, current_app
 from flask_login import login_user, logout_user, login_required, current_user
 from flask_wtf.csrf import generate_csrf, CSRFError
 from flask_compress import Compress
@@ -180,11 +180,239 @@ def registrar_log(acao: str, modulo: str, descricao: str, arquivo_anexo: str | N
         )
         db.session.add(log)
         db.session.commit()
+        try:
+            g.log_atividade_registrado = True
+        except RuntimeError:
+            pass
         return log.id
     except Exception as exc:
         db.session.rollback()
         current_app.logger.warning(f"Falha ao registrar log [{acao}/{modulo}]: {exc}")
         return None
+
+
+def texto_exclusao_massa(rotulo, itens):
+    """Uma linha de histórico para exclusão em massa, com os itens que couberem."""
+    linhas = [str(item).strip() for item in (itens or []) if str(item or '').strip()]
+    if not linhas:
+        return ''
+    amostra = linhas[:12]
+    sufixo = f' e mais {len(linhas) - len(amostra)}' if len(linhas) > len(amostra) else ''
+    return (
+        f"Exclusão em massa ({len(linhas)} {rotulo}): "
+        + ', '.join(amostra)
+        + sufixo
+        + '.'
+    )
+
+
+def _auditoria_ignorar_path(path):
+    """Rotas de sessão, busca e arquivo estático: não alteram dado de negócio."""
+    caminho = path or ''
+    prefixos = (
+        '/alterar_ano/',
+        '/api/clientes/buscar',
+        '/api/produtos/disponiveis',
+        '/login',
+        '/logout',
+        '/sw.js',
+        '/static/',
+        '/favicon.ico',
+    )
+    for prefixo in prefixos:
+        if caminho == prefixo.rstrip('/') or caminho.startswith(prefixo):
+            return True
+    return False
+
+
+def _modulo_auditoria(path):
+    """Módulo do histórico a partir do caminho da requisição."""
+    p = (path or '').lower()
+    regras = (
+        (('caixa',), 'CAIXA'),
+        (('logistica',), 'LOGISTICA'),
+        (('produto', 'fornecedor'), 'PRODUTOS'),
+        (('cliente',), 'CLIENTES'),
+        (('usuario',), 'USUARIOS'),
+        (('documento', 'arquivo'), 'DOCUMENTOS'),
+        (('venda',), 'VENDAS'),
+        (('config',), 'CONFIGURACOES'),
+    )
+    for trechos, modulo in regras:
+        if any(trecho in p for trecho in trechos):
+            return modulo
+    return 'SISTEMA'
+
+
+def _acao_auditoria(method, path):
+    """EXCLUIR, CRIAR ou EDITAR a partir do método e do caminho."""
+    metodo = (method or '').upper()
+    blob = (path or '').lower()
+    if metodo == 'DELETE' or any(w in blob for w in ('excluir', 'deletar', 'remover', 'limpar')):
+        return 'EXCLUIR'
+    if any(w in blob for w in ('novo', 'criar', 'add', 'adicionar', 'importar')):
+        return 'CRIAR'
+    return 'EDITAR'
+
+
+def _chave_auditoria_secreta(chave):
+    texto = str(chave or '').lower()
+    return any(selo in texto for selo in ('senha', 'password', 'token', 'csrf', 'secret'))
+
+
+def _encurtar_auditoria(valor, profundidade=0):
+    if profundidade > 2:
+        return '…'
+    if isinstance(valor, dict):
+        saida = {}
+        for chave, item in list(valor.items())[:8]:
+            if _chave_auditoria_secreta(chave):
+                continue
+            saida[str(chave)] = _encurtar_auditoria(item, profundidade + 1)
+        return saida
+    if isinstance(valor, (list, tuple)):
+        return [_encurtar_auditoria(item, profundidade + 1) for item in list(valor)[:8]]
+    texto = str(valor)
+    return texto if len(texto) <= 80 else texto[:77] + '...'
+
+
+def _resumo_payload_auditoria():
+    """Campos do form/JSON, sem senha, token, csrf ou secret. No máximo 250 caracteres."""
+    dados = {}
+    try:
+        for chave in request.form.keys():
+            if _chave_auditoria_secreta(chave):
+                continue
+            valores = request.form.getlist(chave)
+            bruto = valores if len(valores) > 1 else (valores[0] if valores else '')
+            dados[str(chave)] = _encurtar_auditoria(bruto)
+    except Exception:
+        dados = {}
+    try:
+        if request.is_json:
+            corpo = request.get_json(silent=True)
+            if isinstance(corpo, dict):
+                for chave, valor in corpo.items():
+                    if _chave_auditoria_secreta(chave):
+                        continue
+                    dados[str(chave)] = _encurtar_auditoria(valor)
+    except Exception:
+        pass
+    try:
+        for chave, arquivo in request.files.items():
+            if _chave_auditoria_secreta(chave):
+                continue
+            nome = (getattr(arquivo, 'filename', None) or '').strip()
+            if nome:
+                dados[str(chave)] = nome[:80]
+    except Exception:
+        pass
+    if not dados:
+        return ''
+    texto = json.dumps(dados, ensure_ascii=False, default=str)
+    if len(texto) > 250:
+        return texto[:247] + '...'
+    return texto
+
+
+def _ids_auditoria_requisicao():
+    fontes = []
+    chaves = ('ids', 'ids[]', 'pedido_ids', 'documento_ids', 'lancamento_ids')
+    try:
+        for chave in chaves:
+            fontes.extend(request.form.getlist(chave))
+    except Exception:
+        pass
+    try:
+        if request.is_json:
+            corpo = request.get_json(silent=True)
+            if isinstance(corpo, dict):
+                for chave in chaves:
+                    valor = corpo.get(chave)
+                    if isinstance(valor, (list, tuple)):
+                        fontes.extend(valor)
+                    elif valor not in (None, ''):
+                        fontes.append(valor)
+    except Exception:
+        pass
+    vistos = []
+    for item in fontes:
+        texto = str(item).strip()
+        if texto and texto not in vistos:
+            vistos.append(texto)
+        if len(vistos) >= 15:
+            break
+    return vistos
+
+
+def _valor_requisicao_auditoria(*chaves):
+    corpo = {}
+    try:
+        if request.is_json:
+            bruto = request.get_json(silent=True)
+            if isinstance(bruto, dict):
+                corpo = bruto
+    except Exception:
+        corpo = {}
+    for chave in chaves:
+        try:
+            valor = request.form.get(chave)
+        except Exception:
+            valor = None
+        if valor not in (None, ''):
+            return valor
+        valor = corpo.get(chave)
+        if valor not in (None, ''):
+            return valor
+    return None
+
+
+def _montar_descricao_auditoria():
+    """Frase em português com a rota, o cliente ou a venda e um resumo seguro dos campos."""
+    partes = [f"Ação em [{request.method} {request.path}]"]
+    cliente_id = _valor_requisicao_auditoria('cliente_id')
+    venda_id = _valor_requisicao_auditoria('venda_id')
+    m_cliente = re.search(r'/clientes?/(\d+)', request.path or '')
+    m_venda = re.search(r'/vendas?/(\d+)', request.path or '')
+    if cliente_id in (None, '') and m_cliente:
+        cliente_id = m_cliente.group(1)
+    if venda_id in (None, '') and m_venda:
+        venda_id = m_venda.group(1)
+
+    nome_cliente = ''
+    if cliente_id not in (None, ''):
+        try:
+            cli = query_tenant(Cliente).filter_by(id=int(cliente_id)).first()
+            if cli and (cli.nome_cliente or '').strip():
+                nome_cliente = cli.nome_cliente.strip()
+        except Exception:
+            db.session.rollback()
+    if not nome_cliente and venda_id not in (None, ''):
+        try:
+            venda = query_tenant(Venda).options(joinedload(Venda.cliente)).filter_by(id=int(venda_id)).first()
+            if venda is not None:
+                partes.append(f"Venda #{venda.id}")
+                if venda.cliente and (venda.cliente.nome_cliente or '').strip():
+                    nome_cliente = venda.cliente.nome_cliente.strip()
+        except Exception:
+            db.session.rollback()
+    elif venda_id not in (None, ''):
+        partes.append(f"Venda #{venda_id}")
+    if nome_cliente:
+        if cliente_id not in (None, ''):
+            partes.append(f"Cliente: {nome_cliente} (#{cliente_id})")
+        else:
+            partes.append(f"Cliente: {nome_cliente}")
+    elif cliente_id not in (None, ''):
+        partes.append(f"Cliente #{cliente_id}")
+
+    ids = _ids_auditoria_requisicao()
+    if ids:
+        partes.append('IDs: ' + ', '.join(ids))
+    resumo = _resumo_payload_auditoria()
+    if resumo:
+        partes.append('Dados: ' + resumo)
+    return '. '.join(partes)
 
 
 def _safe_db_commit() -> tuple[bool, str | None]:
@@ -4975,6 +5203,48 @@ def add_cache_control_static(response):
             'no-store, no-cache, must-revalidate, max-age=0'
         )
         response.headers['Pragma'] = 'no-cache'
+    return response
+
+
+@app.after_request
+def auditar_escrita_sem_log(response):
+    """Rede de segurança: escrita autenticada e bem-sucedida sem ``registrar_log``.
+
+    Não substitui o log rico das rotas. Se ``registrar_log`` já marcou
+    ``g.log_atividade_registrado``, esta função não grava de novo.
+    """
+    try:
+        if request.method not in ('POST', 'PUT', 'PATCH', 'DELETE'):
+            return response
+        if getattr(g, 'log_atividade_registrado', False):
+            return response
+        if not getattr(current_user, 'is_authenticated', False):
+            return response
+        if response.status_code >= 400:
+            return response
+        if _auditoria_ignorar_path(request.path):
+            return response
+        if response.mimetype == 'application/json':
+            corpo = response.get_json(silent=True)
+            if isinstance(corpo, dict):
+                status_corpo = str(corpo.get('status') or '').lower()
+                if (
+                    corpo.get('ok') is False
+                    or corpo.get('success') is False
+                    or status_corpo in ('erro', 'error', 'falha')
+                ):
+                    return response
+        registrar_log(
+            _acao_auditoria(request.method, request.path),
+            _modulo_auditoria(request.path),
+            _montar_descricao_auditoria(),
+        )
+    except Exception:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        app.logger.exception('[auditoria] Falha no interceptor de escrita')
     return response
 
 
