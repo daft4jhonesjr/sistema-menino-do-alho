@@ -236,10 +236,17 @@ document.addEventListener('DOMContentLoaded', function() {
         {% if not venda %}
         clienteSelect.addEventListener('change', function() {
             var cid = clienteSelect.value;
+            var pidAtual = produtoSelect ? String(produtoSelect.value || '').trim() : '';
+            if (pidAtual && pidAtual.indexOf('PEDIDO::') !== 0) {
+                sugerirEmpresaPorProduto();
+                return;
+            }
             if (!cid) return;
             fetch('/api/empresa-frequente/' + encodeURIComponent(cid), { credentials: 'same-origin' })
                 .then(function(r) { return r.json(); })
                 .then(function(data) {
+                    var pidDepois = produtoSelect ? String(produtoSelect.value || '').trim() : '';
+                    if (pidDepois) return;
                     var empresa = (data && data.empresa) ? String(data.empresa).trim() : '';
                     if (!empresa || !empresaSelect) return;
                     var norm = function(s) {
@@ -301,23 +308,62 @@ document.addEventListener('DOMContentLoaded', function() {
         return null;
     }
 
+    let empresaAlteradaDuranteSugestao = false;
+    let sugestaoEmpresaSeq = 0;
+    if (empresaSelect) {
+        empresaSelect.addEventListener('change', function() {
+            empresaAlteradaDuranteSugestao = true;
+        });
+    }
+
+    function definirEmpresaSemTrocarProduto(nomeEmpresa) {
+        if (!empresaSelect) return false;
+        const alvo = String(nomeEmpresa || '').trim().toUpperCase();
+        if (!alvo) return false;
+        let encontrada = null;
+        for (let i = 0; i < empresaSelect.options.length; i++) {
+            const opt = empresaSelect.options[i];
+            const valorOpt = String(opt.value || '').trim().toUpperCase();
+            const textoOpt = String(opt.textContent || '').trim().toUpperCase();
+            if (valorOpt === alvo || textoOpt === alvo) {
+                encontrada = opt.value;
+                break;
+            }
+        }
+        if (!encontrada) return false;
+        if (String(empresaSelect.value || '') === String(encontrada)) return true;
+        empresaSelect.value = encontrada;
+        return true;
+    }
+
+    async function sugerirEmpresaPorProduto() {
+        const seq = ++sugestaoEmpresaSeq;
+        empresaAlteradaDuranteSugestao = false;
+        try {
+            if (!produtoSelect || !empresaSelect) return;
+            const pid = String(produtoSelect.value || '').trim();
+            if (!pid || pid.indexOf('PEDIDO::') === 0) return;
+            const cid = clienteSelect ? String(clienteSelect.value || '').trim() : '';
+            let url = '/api/vendas/sugerir-empresa?produto_id=' + encodeURIComponent(pid);
+            if (cid) url += '&cliente_id=' + encodeURIComponent(cid);
+            const resp = await fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
+            if (seq !== sugestaoEmpresaSeq || empresaAlteradaDuranteSugestao) return;
+            if (String(produtoSelect.value || '').trim() !== pid) return;
+            const data = await resp.json();
+            if (seq !== sugestaoEmpresaSeq || empresaAlteradaDuranteSugestao) return;
+            if (String(produtoSelect.value || '').trim() !== pid) return;
+            if (!data || !data.success || !data.empresa) return;
+            definirEmpresaSemTrocarProduto(data.empresa);
+        } catch (err) {
+            console.error('Erro ao sugerir empresa por produto:', err);
+        }
+    }
+
     function atualizarEmpresasPorProduto() {
         if (!produtoSelect || !empresaSelect) return;
 
-        const opcaoSelecionada = produtoSelect.options[produtoSelect.selectedIndex];
-        const textoProduto = String(opcaoSelecionada ? opcaoSelecionada.text : '').toUpperCase();
         const valorAtual = empresaSelect.value;
         const nomes = (FORNECEDORES_CADASTRADOS || []).slice();
-
-        // Preferência suave (não bloqueia fornecedores novos cadastrados).
-        let preferidas = [];
-        if (textoProduto.includes('ALHO')) {
-            preferidas = ['DESTAK', 'PATY'];
-        } else if (textoProduto.includes('BACALHAU')) {
-            preferidas = ['ARMAZEM LACERDA'];
-        } else if (textoProduto.includes('CAFÉ') || textoProduto.includes('CAFE')) {
-            preferidas = ['SERVE BEM'];
-        }
 
         empresaSelect.innerHTML = '<option value="">Selecione...</option>';
         nomes.forEach(function(empresa) {
@@ -338,19 +384,16 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         if (String(valorAtual || '').trim().toUpperCase() === 'NENHUM') {
             empresaSelect.value = 'NENHUM';
-            return;
-        }
-        for (let i = 0; i < preferidas.length; i++) {
-            const pref = acharFornecedorPorNome(nomes, preferidas[i]);
-            if (pref) {
-                empresaSelect.value = pref;
-                return;
-            }
         }
     }
 
     if (produtoSelect && empresaSelect) {
-        produtoSelect.addEventListener('change', atualizarEmpresasPorProduto);
+        produtoSelect.addEventListener('change', function() {
+            atualizarEmpresasPorProduto();
+            {% if not venda %}
+            sugerirEmpresaPorProduto();
+            {% endif %}
+        });
         atualizarEmpresasPorProduto();
     }
 

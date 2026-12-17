@@ -3,6 +3,7 @@
 Rotas extraídas do legado ``app.py`` (Fase 3 da refatoração):
     * GET  /vendas                                  listar_vendas
     * GET  /api/clientes/buscar                     buscar_clientes_vendas
+    * GET  /api/vendas/sugerir-empresa              sugerir_empresa_venda
     * POST /vendas/exportar_relatorio               exportar_relatorio_vendas
     * GET  /logistica                               logistica
     * POST /logistica/toggle/<venda_id>             toggle_entrega
@@ -1578,6 +1579,185 @@ def buscar_clientes_vendas():
             for _, _, c in top
         ]
     })
+
+
+def _norm_nome_empresa(valor):
+    """Maiúsculas sem espaços nas pontas, para não duplicar a mesma empresa."""
+    return str(valor or '').strip().upper()
+
+
+def _ordinal_data_venda(valor):
+    """Chave numérica da data da venda. Vazio fica por último no desempate."""
+    if valor is None or valor == '':
+        return -1
+    if isinstance(valor, datetime):
+        valor = valor.date()
+    if isinstance(valor, date):
+        return valor.toordinal()
+    if isinstance(valor, str):
+        texto = valor.strip()[:10]
+        try:
+            return date.fromisoformat(texto).toordinal()
+        except ValueError:
+            return -1
+    return -1
+
+
+def _escolher_empresa_sugerida(candidatas, fornecedor_lote, historico):
+    """Escolhe a empresa entre candidatas já normalizadas.
+
+    ``candidatas`` mapeia nome em maiúsculas para o nome gravado no
+    fornecedor. ``historico`` é uma lista de
+    ``(nome, quantidade_de_pedidos, data_venda)`` do cliente, só com
+    faturadoras que vendem aquele tipo. Sem candidata, devolve
+    ``(None, None)``.
+    """
+    if not candidatas:
+        return None, None
+    if len(candidatas) == 1:
+        return next(iter(candidatas.values())), 'unica'
+
+    def _chave_hist(item):
+        nome, qtd, quando = item
+        return (-int(qtd or 0), -_ordinal_data_venda(quando), _norm_nome_empresa(nome))
+
+    for nome, _qtd, _quando in sorted(historico or [], key=_chave_hist):
+        chave = _norm_nome_empresa(nome)
+        if chave in candidatas:
+            return candidatas[chave], 'historico_cliente'
+
+    lote = _norm_nome_empresa(fornecedor_lote)
+    if lote in candidatas:
+        return candidatas[lote], 'lote'
+
+    primeira = sorted(candidatas)[0]
+    return candidatas[primeira], 'padrao'
+
+
+def _candidatas_empresa_produto(produto, eid):
+    """Fornecedores do tipo do produto, mais o fornecedor gravado no lote.
+
+    Os dois lados são da empresa logada. A chave é o nome normalizado para
+    o mesmo fornecedor não entrar duas vezes.
+    """
+    candidatas = {}
+    if produto is None or not eid:
+        return candidatas
+
+    def incluir(fornecedor):
+        if fornecedor is None or getattr(fornecedor, 'empresa_id', None) != eid:
+            return
+        nome = (getattr(fornecedor, 'nome', None) or '').strip()
+        chave = nome.upper()
+        if not chave:
+            return
+        candidatas.setdefault(chave, nome)
+
+    tipo_norm = _norm_nome_empresa(getattr(produto, 'tipo', None))
+    if tipo_norm:
+        vinculados = (
+            query_tenant(Fornecedor)
+            .join(Fornecedor.tipos_produtos)
+            .filter(TipoProduto.empresa_id == eid)
+            .filter(func.upper(func.trim(TipoProduto.nome)) == tipo_norm)
+            .order_by(Fornecedor.nome.asc(), Fornecedor.id.asc())
+            .all()
+        )
+        for fornecedor in vinculados:
+            incluir(fornecedor)
+
+    lote_norm = _norm_nome_empresa(getattr(produto, 'fornecedor', None))
+    if lote_norm:
+        do_lote = (
+            query_tenant(Fornecedor)
+            .filter(func.upper(func.trim(Fornecedor.nome)) == lote_norm)
+            .order_by(Fornecedor.id.asc())
+            .first()
+        )
+        incluir(do_lote)
+    return candidatas
+
+
+def _historico_faturadora_por_tipo(eid, cliente_id, tipo_norm, chaves):
+    """Pedidos do cliente para o mesmo tipo, só entre as empresas candidatas.
+
+    A contagem agrupa pelo nome normalizado da faturadora, para "Alfa" e
+    "ALFA" não virarem dois históricos.
+    """
+    chaves = [chave for chave in (chaves or []) if chave]
+    if not eid or not cliente_id or not tipo_norm or not chaves:
+        return []
+    fat_expr = func.upper(func.trim(Venda.empresa_faturadora))
+    qtd = func.count(Venda.id)
+    ultima = func.max(Venda.data_venda)
+    linhas = (
+        db.session.query(
+            fat_expr.label('fat'),
+            qtd.label('qtd'),
+            ultima.label('ultima'),
+        )
+        .select_from(Venda)
+        .join(Produto, Venda.produto_id == Produto.id)
+        .filter(Venda.empresa_id == eid)
+        .filter(Produto.empresa_id == eid)
+        .filter(Venda.cliente_id == cliente_id)
+        .filter(func.upper(func.trim(Produto.tipo)) == tipo_norm)
+        .filter(fat_expr.in_(chaves))
+        .group_by(fat_expr)
+        .order_by(qtd.desc(), ultima.desc(), fat_expr.asc())
+        .all()
+    )
+    historico = []
+    for fat, qtd, ultima in linhas:
+        chave = _norm_nome_empresa(fat)
+        if not chave:
+            continue
+        historico.append((chave, int(qtd or 0), ultima))
+    return historico
+
+
+@vendas_bp.route('/api/vendas/sugerir-empresa', methods=['GET'])
+def sugerir_empresa_venda():
+    """Sugere a empresa da Nova Venda pelo produto e pelo histórico do cliente.
+
+    Query: ``produto_id`` (obrigatório) e ``cliente_id`` (opcional).
+    Tudo fica restrito à empresa do usuário logado. Sem candidata válida,
+    devolve ``empresa`` nula — o select continua editável no navegador.
+    """
+    try:
+        eid = empresa_id_atual()
+        produto_id = request.args.get('produto_id', type=int)
+        if not eid or not produto_id:
+            return jsonify({'success': False, 'empresa': None})
+
+        produto = query_tenant(Produto).filter(Produto.id == produto_id).first()
+        if produto is None:
+            return jsonify({'success': False, 'empresa': None})
+
+        cliente_id = request.args.get('cliente_id', type=int)
+        if cliente_id and query_tenant(Cliente).filter(Cliente.id == cliente_id).first() is None:
+            cliente_id = None
+
+        candidatas = _candidatas_empresa_produto(produto, eid)
+        historico = []
+        if len(candidatas) > 1 and cliente_id:
+            historico = _historico_faturadora_por_tipo(
+                eid,
+                cliente_id,
+                _norm_nome_empresa(produto.tipo),
+                candidatas.keys(),
+            )
+        empresa, origem = _escolher_empresa_sugerida(
+            candidatas,
+            getattr(produto, 'fornecedor', None),
+            historico,
+        )
+        if not empresa:
+            return jsonify({'success': False, 'empresa': None})
+        return jsonify({'success': True, 'empresa': empresa, 'origem': origem})
+    except Exception:
+        current_app.logger.exception('Falha ao sugerir empresa da venda')
+        return jsonify({'success': False, 'empresa': None})
 
 
 def _agregar_graficos_situacao_e_pendentes(query_factory, eh_pedido_sql):
