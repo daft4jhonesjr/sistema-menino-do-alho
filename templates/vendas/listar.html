@@ -806,6 +806,7 @@
                 <div class="min-w-0 lg:col-span-2">
                     <label for="inline-quantidade_venda" class="block text-xs font-medium text-gray-600 dark:text-gray-200 mb-1">Qtd</label>
                     <input type="number" id="inline-quantidade_venda" name="quantidade_venda" value="1" min="1" required placeholder="1" inputmode="decimal" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-emerald-500 focus:border-emerald-500 block w-full min-w-0 p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-emerald-500 dark:focus:border-emerald-500 shadow-sm">
+                    <div id="sugestoes-qtd-container" class="flex items-center gap-1 mt-1 flex-wrap"></div>
                 </div>
                 <div class="min-w-0 lg:col-span-3">
                     <label for="preco" class="block text-xs font-medium text-gray-600 dark:text-gray-200 mb-1">Preço</label>
@@ -4353,6 +4354,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         if (clienteAvulsoInput) clienteAvulsoInput.value = '';
         hideErro();
+        limparSugestoesQuantidade();
         if (window.vendasClienteSearch && window.vendasClienteSearch.init) window.vendasClienteSearch.init();
         sincronizarProdutosPorEmpresa();
         if (typeof lucide !== 'undefined') lucide.createIcons();
@@ -4379,6 +4381,65 @@ document.addEventListener('DOMContentLoaded', function() {
         valorTotalEl.value = formatPreco(total);
     }
 
+    var sugestaoQtdSeq = 0;
+    var CLASSE_CHIP_QTD = 'px-2 py-0.5 text-[11px] font-semibold rounded border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer transition dark:border-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 dark:hover:bg-emerald-900/50';
+
+    function limparSugestoesQuantidade() {
+        sugestaoQtdSeq += 1;
+        var box = document.getElementById('sugestoes-qtd-container');
+        if (box) box.innerHTML = '';
+    }
+
+    function renderSugestoesQuantidade(lista) {
+        var box = document.getElementById('sugestoes-qtd-container');
+        if (!box || !quantidadeInput) return;
+        box.innerHTML = '';
+        (lista || []).forEach(function(qtd) {
+            var n = parseInt(qtd, 10);
+            if (isNaN(n) || n < 1) return;
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = String(n);
+            btn.className = CLASSE_CHIP_QTD;
+            btn.addEventListener('click', function() {
+                quantidadeInput.value = String(n);
+                quantidadeInput.dispatchEvent(new Event('input', { bubbles: true }));
+                quantidadeInput.dispatchEvent(new Event('change', { bubbles: true }));
+                Array.prototype.forEach.call(box.querySelectorAll('button'), function(el) {
+                    el.classList.remove('ring-1', 'ring-emerald-500');
+                });
+                btn.classList.add('ring-1', 'ring-emerald-500');
+            });
+            box.appendChild(btn);
+        });
+    }
+
+    async function sugerirQuantidadePorHistorico() {
+        var seq = ++sugestaoQtdSeq;
+        var box = document.getElementById('sugestoes-qtd-container');
+        try {
+            if (box) box.innerHTML = '';
+            if (!produtoSelect || !clienteSelect) return;
+            var pid = String(produtoSelect.value || '').trim();
+            var cid = String(clienteSelect.value || '').trim();
+            if (!pid || !cid || pid.indexOf('PEDIDO::') === 0 || produtoSelecionadoEhPedido()) return;
+            var url = '/api/vendas/sugerir-quantidade?cliente_id=' + encodeURIComponent(cid)
+                + '&produto_id=' + encodeURIComponent(pid);
+            var resp = await fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
+            if (seq !== sugestaoQtdSeq) return;
+            if (String(produtoSelect.value || '').trim() !== pid) return;
+            if (String(clienteSelect.value || '').trim() !== cid) return;
+            var data = await resp.json();
+            if (seq !== sugestaoQtdSeq) return;
+            if (!data || !data.success || !data.sugestoes || !data.sugestoes.length) return;
+            renderSugestoesQuantidade(data.sugestoes);
+        } catch (err) {
+            console.error('Erro ao sugerir quantidade por histórico:', err);
+        }
+    }
+    window.limparSugestoesQuantidade = limparSugestoesQuantidade;
+    window.sugerirQuantidadePorHistorico = sugerirQuantidadePorHistorico;
+
     /** Limpa apenas Produto, Quantidade e Preço. Mantém Cliente, NF, Data, Empresa e Situação. Não mexe no Tom Select. Foco em Produto. */
     function resetFormParaProximoItem() {
         if (!form) return;
@@ -4392,6 +4453,7 @@ document.addEventListener('DOMContentLoaded', function() {
         if (quantidadeInput) quantidadeInput.value = '1';
         precoClearAndResetSuggestion();
         updateValorTotalDisplay();
+        limparSugestoesQuantidade();
         sincronizarProdutosPorEmpresa();
         if (typeof lucide !== 'undefined') lucide.createIcons();
     }
@@ -4735,12 +4797,14 @@ document.addEventListener('DOMContentLoaded', function() {
         clienteSelect.addEventListener('change', preencherPrazoPadraoDoCliente);
         clienteSelect.addEventListener('change', function() {
             if (produtoDeEstoqueSelecionado()) sugerirEmpresaPorProduto();
+            sugerirQuantidadePorHistorico();
         });
         preencherPrazoPadraoDoCliente();
     }
 
     if (produtoSelect) {
         produtoSelect.addEventListener('change', function() {
+            sugerirQuantidadePorHistorico();
             var opt = this.options[this.selectedIndex];
             if (!opt || !opt.value) {
                 precoClearAndResetSuggestion();
@@ -8460,6 +8524,9 @@ window.fecharModalNovaVenda = function(event) {
                 panel.classList.add('hidden');
                 if (backdrop) backdrop.classList.add('hidden');
                 document.body.style.overflow = '';
+                if (typeof window.limparSugestoesQuantidade === 'function') {
+                    window.limparSugestoesQuantidade();
+                }
                 if (typeof liberarFundo === 'function') {
                     try { liberarFundo(); } catch (_) {}
                 }
@@ -8485,6 +8552,9 @@ window.fecharModalNovaVenda = function(event) {
         delete panel.dataset.isClosing;
         delete panel.dataset.closing;
         document.body.style.overflow = '';
+        if (typeof window.limparSugestoesQuantidade === 'function') {
+            window.limparSugestoesQuantidade();
+        }
         if (typeof liberarFundo === 'function') {
             try { liberarFundo(); } catch (_) {}
         }
@@ -8547,6 +8617,9 @@ window.abrirModalNovaVenda = function() {
     if (typeof lucide !== 'undefined') { try { lucide.createIcons(); } catch(_) {} }
     if (typeof window.sincronizarProdutosPorEmpresa === 'function') {
         window.sincronizarProdutosPorEmpresa();
+    }
+    if (typeof window.sugerirQuantidadePorHistorico === 'function') {
+        window.sugerirQuantidadePorHistorico();
     }
 };
 

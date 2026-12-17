@@ -4,6 +4,7 @@ Rotas extraídas do legado ``app.py`` (Fase 3 da refatoração):
     * GET  /vendas                                  listar_vendas
     * GET  /api/clientes/buscar                     buscar_clientes_vendas
     * GET  /api/vendas/sugerir-empresa              sugerir_empresa_venda
+    * GET  /api/vendas/sugerir-quantidade           sugerir_quantidade_venda
     * POST /vendas/exportar_relatorio               exportar_relatorio_vendas
     * GET  /logistica                               logistica
     * POST /logistica/toggle/<venda_id>             toggle_entrega
@@ -1758,6 +1759,133 @@ def sugerir_empresa_venda():
     except Exception:
         current_app.logger.exception('Falha ao sugerir empresa da venda')
         return jsonify({'success': False, 'empresa': None})
+
+
+def _moda_quantidade_recente(quantidades):
+    """Quantidade inteira mais frequente. No empate, a que aparece primeiro.
+
+    A lista entra da venda mais recente para a mais antiga, então o
+    desempate fica com a quantidade da compra mais nova.
+    """
+    validas = []
+    for quantidade in quantidades or []:
+        try:
+            inteiro = int(quantidade)
+        except (TypeError, ValueError):
+            continue
+        if inteiro >= 1:
+            validas.append(inteiro)
+    if not validas:
+        return None
+    contagem = {}
+    for quantidade in validas:
+        contagem[quantidade] = contagem.get(quantidade, 0) + 1
+    maior = max(contagem.values())
+    empatadas = {quantidade for quantidade, vezes in contagem.items() if vezes == maior}
+    for quantidade in validas:
+        if quantidade in empatadas:
+            return quantidade
+    return validas[0]
+
+
+def _passo_sugestao_quantidade(base):
+    """Distância entre os três atalhos, proporcional à quantidade habitual."""
+    base = int(base)
+    if base <= 4:
+        return 1
+    if base <= 15:
+        if base % 5 == 0:
+            return 5
+        return max(1, int(round(base * 0.5)))
+    if base >= 40:
+        return 10
+    return 5
+
+
+def _sugestoes_quantidade(base):
+    """Três inteiros positivos, únicos e ordenados, em volta da moda."""
+    try:
+        base = int(base)
+    except (TypeError, ValueError):
+        return []
+    if base < 1:
+        return []
+    passo = _passo_sugestao_quantidade(base)
+    vistos = []
+    for valor in (base - passo, base, base + passo):
+        inteiro = int(valor)
+        if inteiro < 1 or inteiro in vistos:
+            continue
+        vistos.append(inteiro)
+    proximo = (vistos[-1] if vistos else base) + max(1, passo)
+    while len(vistos) < 3:
+        if proximo >= 1 and proximo not in vistos:
+            vistos.append(proximo)
+        proximo += max(1, passo)
+        if proximo > base + passo * 20:
+            break
+    return sorted(vistos)[:3]
+
+
+def _quantidades_recentes_do_tipo(eid, cliente_id, tipo_norm, limite=30):
+    """Quantidades das compras recentes do cliente para o mesmo tipo.
+
+    A ordem é da mais nova para a mais antiga. Perda não entra: não é
+    uma quantidade que o cliente costuma pedir.
+    """
+    if not eid or not cliente_id or not tipo_norm:
+        return []
+    linhas = (
+        db.session.query(Venda.quantidade_venda)
+        .join(Produto, Venda.produto_id == Produto.id)
+        .filter(Venda.empresa_id == eid)
+        .filter(Produto.empresa_id == eid)
+        .filter(Venda.cliente_id == cliente_id)
+        .filter(func.upper(func.trim(Produto.tipo)) == tipo_norm)
+        .filter(func.upper(func.coalesce(Venda.tipo_operacao, 'VENDA')) != 'PERDA')
+        .filter(Venda.quantidade_venda >= 1)
+        .order_by(Venda.data_venda.desc(), Venda.id.desc())
+        .limit(limite)
+        .all()
+    )
+    return [linha[0] for linha in linhas]
+
+
+@vendas_bp.route('/api/vendas/sugerir-quantidade', methods=['GET'])
+def sugerir_quantidade_venda():
+    """Sugere três quantidades a partir do que o cliente costuma comprar.
+
+    Query: ``cliente_id`` e ``produto_id``, ambos obrigatórios. O histórico
+    é do mesmo tipo de produto, só na empresa do usuário logado. Sem
+    compras anteriores, ``sugestoes`` volta vazia.
+    """
+    try:
+        eid = empresa_id_atual()
+        produto_id = request.args.get('produto_id', type=int)
+        cliente_id = request.args.get('cliente_id', type=int)
+        if not eid or not produto_id or not cliente_id:
+            return jsonify({'success': False, 'base': None, 'sugestoes': []})
+
+        produto = query_tenant(Produto).filter(Produto.id == produto_id).first()
+        if produto is None:
+            return jsonify({'success': False, 'base': None, 'sugestoes': []})
+        if query_tenant(Cliente).filter(Cliente.id == cliente_id).first() is None:
+            return jsonify({'success': False, 'base': None, 'sugestoes': []})
+
+        tipo_norm = _norm_nome_empresa(getattr(produto, 'tipo', None))
+        base = _moda_quantidade_recente(
+            _quantidades_recentes_do_tipo(eid, cliente_id, tipo_norm),
+        )
+        if not base:
+            return jsonify({'success': True, 'base': None, 'sugestoes': []})
+        return jsonify({
+            'success': True,
+            'base': base,
+            'sugestoes': _sugestoes_quantidade(base),
+        })
+    except Exception:
+        current_app.logger.exception('Falha ao sugerir quantidade da venda')
+        return jsonify({'success': False, 'base': None, 'sugestoes': []})
 
 
 def _agregar_graficos_situacao_e_pendentes(query_factory, eh_pedido_sql):
