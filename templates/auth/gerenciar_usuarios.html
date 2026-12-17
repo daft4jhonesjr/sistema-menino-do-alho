@@ -10,7 +10,7 @@
     </div>
 </div>
 
-{% set mostra_empresa = current_user.username == 'Jhones' or current_user.perfil == 'MASTER' %}
+{% set mostra_empresa = current_user.is_root or current_user.perfil == 'MASTER' %}
 {% set mostra_minha_empresa = current_user.empresa_id is not none %}
 {% set pode_editar_minha_empresa = current_user.is_dono() or current_user.is_admin() or (current_user.perfil or '')|upper == 'DONO' %}
 <!-- Cards administrativos: grid responsivo (1–4 cards) -->
@@ -126,9 +126,16 @@
         <p class="text-sm text-gray-600 dark:text-gray-400 mb-4">
             Atualize a senha do seu usuário (<span class="font-semibold">{{ current_user.username }}</span>). Mínimo de 6 caracteres.
         </p>
-        <form method="POST" action="{{ url_for('auth.trocar_minha_senha') }}" class="space-y-4 flex-1 flex flex-col" autocomplete="off">
+        <form method="POST" action="{{ url_for('auth.trocar_minha_senha') }}" class="space-y-4 flex-1 flex flex-col" autocomplete="off"
+              onsubmit="limparCamposTrocarSenha(this, event)">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
             <div class="space-y-4 flex-1">
+                <div>
+                    <label for="trocar_senha_atual" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Senha Atual <span class="text-red-500">*</span></label>
+                    <input type="password" id="trocar_senha_atual" name="senha_atual" required autocomplete="current-password"
+                           class="w-full px-4 py-2.5 border border-gray-200 dark:border-gray-600 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-sm dark:bg-gray-700 dark:text-gray-100"
+                           placeholder="Digite sua senha atual para confirmar">
+                </div>
                 <div>
                     <label for="trocar_nova_senha" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Nova Senha</label>
                     <input type="password" id="trocar_nova_senha" name="nova_senha" required minlength="6" autocomplete="new-password"
@@ -167,7 +174,7 @@
                 <tr class="hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition" data-usuario-id="{{ u.id }}">
                     <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100">
                         {{ u.username }}
-                        {% if u.username == 'Jhones' %}
+                        {% if u.is_root %}
                             <span class="ml-2 px-2 py-0.5 text-xs font-semibold rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300">Admin principal</span>
                         {% endif %}
                     </td>
@@ -281,8 +288,8 @@
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
                             </button>
 
-                            {# Excluir: apenas se _pode_gerir E não é a própria conta E não é Jhones #}
-                            {% if _pode_gerir and u.id != current_user.id and u.username != 'Jhones' %}
+                            {# Excluir: apenas se _pode_gerir E não é a própria conta E não é a conta raiz #}
+                            {% if _pode_gerir and u.id != current_user.id and not u.is_root %}
                             <form action="{{ url_for('auth.excluir_usuario', id=u.id) }}" method="POST" class="inline-flex" onsubmit="return confirm('Tem certeza que deseja EXCLUIR o usuário &quot;{{ u.username|e }}&quot;? Esta ação não pode ser desfeita.');">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                                 <button type="submit"
@@ -1110,6 +1117,21 @@ async function salvarPermissoes() {
         document.getElementById('permissoes_erro').textContent = 'Erro de rede ao salvar permissões.';
         document.getElementById('permissoes_erro').classList.remove('hidden');
     }
+}
+
+// Limpa campos sensíveis do form "Trocar Minha Senha" antes do envio,
+// para que o browser não ofereça preenchimento automático em retornos de erro.
+function limparCamposTrocarSenha(form, event) {
+    // Damos um pequeno delay para o browser enviar o form antes de limpar.
+    setTimeout(function() {
+        var sa = form.querySelector('#trocar_senha_atual');
+        var ns = form.querySelector('#trocar_nova_senha');
+        var cs = form.querySelector('#trocar_confirmar_senha');
+        if (sa) sa.value = '';
+        if (ns) ns.value = '';
+        if (cs) cs.value = '';
+    }, 50);
+    return true; // permite o envio normal
 }
 </script>
 {% endblock %}

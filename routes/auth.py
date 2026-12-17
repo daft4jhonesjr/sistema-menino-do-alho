@@ -1190,6 +1190,39 @@ def configuracoes():
     )
 
 
+def _sanitizar_paths_log(texto: str) -> str:
+    """Remove prefixos de caminho absoluto do servidor nas entradas de log.
+
+    O formato gravado em disco é ``… [/abs/path/to/file.py:lineno]``.
+    Substituímos o caminho absoluto pelo trecho relativo à raiz do projeto
+    (ou apenas ``nome_do_arquivo.py:lineno``) para não expor a árvore de
+    diretórios do servidor a quem consulta os logs via API.
+
+    Exemplo:
+        ``[/opt/render/project/src/routes/auth.py:120]``
+        → ``[routes/auth.py:120]``
+    """
+    import re as _re
+    # Captura [/caminho/absoluto/arquivo.py:lineno] e mantém só a parte
+    # relativa a partir do primeiro componente de diretório reconhecível
+    # (services/, routes/, migrations/, etc.) ou só o basename.
+    _RAIZ_PREFIXOS = (
+        '/routes/', '/services/', '/migrations/', '/templates/', '/static/', '/tests/',
+    )
+
+    def _reduzir(m):
+        caminho_completo = m.group(1)
+        lineno = m.group(2)
+        for prefixo in _RAIZ_PREFIXOS:
+            idx = caminho_completo.find(prefixo)
+            if idx != -1:
+                return f'[{caminho_completo[idx + 1:]}:{lineno}]'
+        # Fallback: só o nome do arquivo
+        return f'[{caminho_completo.rsplit("/", 1)[-1]}:{lineno}]'
+
+    return _re.sub(r'\[(/[^:\]]+\.py):(\d+)\]', _reduzir, texto)
+
+
 @auth_bp.route('/api/logs/erros', methods=['GET'])
 @login_required
 def ler_logs_erros():
@@ -1198,7 +1231,8 @@ def ler_logs_erros():
     try:
         with open(_logs_file, 'r', encoding='utf-8') as f:
             linhas = f.readlines()
-            conteudo = ''.join(linhas[-200:]) if linhas else 'Nenhum erro registrado ainda.'
+        conteudo_bruto = ''.join(linhas[-200:]) if linhas else 'Nenhum erro registrado ainda.'
+        conteudo = _sanitizar_paths_log(conteudo_bruto)
         return jsonify({'status': 'sucesso', 'logs': conteudo})
     except FileNotFoundError:
         return jsonify({'status': 'sucesso', 'logs': 'Arquivo de log não encontrado. O sistema está limpo.'})
@@ -1425,8 +1459,8 @@ def gerenciar_usuarios():
     @tenant_required
     @admin_required
     def _gerenciar_usuarios():
-        # Auto-correção de segurança: religa Jhones à Empresa Matriz se órfão.
-        if current_user.username == 'Jhones' and current_user.empresa_id is None:
+        # Auto-correção de segurança: religa a conta raiz à Empresa Matriz se órfã.
+        if getattr(current_user, 'is_root', False) and current_user.empresa_id is None:
             empresa_matriz = Empresa.query.filter_by(id=1).first()
             if empresa_matriz is not None:
                 current_user.empresa_id = 1
@@ -1444,7 +1478,7 @@ def gerenciar_usuarios():
             def _json_ok(msg):
                 return jsonify({'success': True, 'message': msg}), 200
 
-            if not (current_user.username == 'Jhones' or current_user.perfil == PERFIL_MASTER):
+            if not (getattr(current_user, 'is_root', False) or current_user.perfil == PERFIL_MASTER):
                 if _is_ajax:
                     return _json_err('Acesso negado: apenas o administrador principal pode cadastrar empresas.', 403)
                 flash('Acesso negado: apenas o administrador principal pode cadastrar empresas.', 'error')
@@ -1575,26 +1609,48 @@ def trocar_minha_senha():
     """Troca a senha do próprio usuário logado a partir do painel de
     gerenciamento de usuários.
 
-    Esta é a alternativa segura à raiz das senhas chumbadas/CLI: permite
-    que cada usuário rotacione a própria credencial direto pela UI. Como
-    é autosserviço, exige apenas ``@login_required`` (não amarra a
-    ``tenant_required``/``admin_required``); o link/card só fica visível
-    na tela de gerenciar_usuarios, que já é admin-only.
-    """
-    nova_senha = (request.form.get('nova_senha') or '')
-    confirmar = (request.form.get('confirmar_senha') or '')
+    Exige ``senha_atual`` para confirmar que o dono da sessão é o titular
+    legítimo da conta — impede que uma sessão roubada/XSS trave o usuário
+    real de forma permanente. Aceita multipart/form-data e JSON/AJAX.
 
-    if not nova_senha or not confirmar:
-        flash('Informe a nova senha e a confirmação.', 'error')
+    Esta rota só altera a senha do ``current_user`` — nunca de outra conta.
+    Resets administrativos de outras contas usam ``api_reset_senha_usuario``,
+    que exige autorização de nível hierárquico própria.
+    """
+    # Lê campos tanto de form-data quanto de JSON (fetch/AJAX)
+    dados = request.get_json(silent=True) or request.form
+    is_ajax = bool(
+        request.is_json
+        or request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+    )
+
+    def _erro(msg, status=400):
+        if is_ajax:
+            return jsonify(success=False, error=msg), status
+        flash(msg, 'error')
         return redirect(url_for('auth.gerenciar_usuarios'))
+
+    senha_atual = (dados.get('senha_atual') or '').strip()
+    nova_senha  = (dados.get('nova_senha')  or '')
+    confirmar   = (dados.get('confirmar_senha') or '')
+
+    # 1. Senha atual obrigatória
+    if not senha_atual:
+        return _erro('Informe sua senha atual para confirmar a alteração.')
+
+    # 2. Validação da senha atual contra o hash do usuário logado
+    if not check_password_hash(current_user.password_hash, senha_atual):
+        return _erro('Senha atual incorreta.', 401)
+
+    # 3. Nova senha e confirmação
+    if not nova_senha or not confirmar:
+        return _erro('Informe a nova senha e a confirmação.')
 
     if nova_senha != confirmar:
-        flash('A nova senha e a confirmação não conferem.', 'error')
-        return redirect(url_for('auth.gerenciar_usuarios'))
+        return _erro('A nova senha e a confirmação não conferem.')
 
     if len(nova_senha) < 6:
-        flash('A nova senha deve ter no mínimo 6 caracteres.', 'error')
-        return redirect(url_for('auth.gerenciar_usuarios'))
+        return _erro('A nova senha deve ter no mínimo 6 caracteres.')
 
     try:
         current_user.password_hash = generate_password_hash(nova_senha)
@@ -1602,8 +1658,12 @@ def trocar_minha_senha():
     except Exception as exc:
         db.session.rollback()
         erro_flash(exc, 'Erro ao atualizar a senha. Tente novamente.', contexto='trocar_minha_senha')
+        if is_ajax:
+            return jsonify(success=False, error='Erro ao atualizar a senha. Tente novamente.'), 500
         return redirect(url_for('auth.gerenciar_usuarios'))
 
+    if is_ajax:
+        return jsonify(success=True, message='Senha atualizada com sucesso.')
     flash('Senha atualizada com sucesso.', 'success')
     return redirect(url_for('auth.gerenciar_usuarios'))
 
@@ -1755,8 +1815,8 @@ def editar_usuario_completo(id):
             u.password_hash = generate_password_hash(nova_senha)
             senha_alterada = True
         if novo_role in ('admin', 'user'):
-            if u.username == 'Jhones' and novo_role == 'user':
-                flash('Atenção: O administrador principal não pode ser alterado para usuário comum.', 'warning')
+            if getattr(u, 'is_root', False) and novo_role == 'user':
+                flash('Atenção: A conta raiz do sistema não pode ser alterada para usuário comum.', 'warning')
             else:
                 u.role = novo_role
         ok, err = _safe_db_commit()
@@ -2009,8 +2069,8 @@ def excluir_usuario(id):
         ok_perm, resp = _checar_gestao_usuario_permitida(u)
         if not ok_perm:
             return resp
-        if u.username == 'Jhones':
-            flash('O administrador principal (Jhones) não pode ser excluído.', 'warning')
+        if getattr(u, 'is_root', False):
+            flash('A conta raiz do sistema não pode ser excluída.', 'warning')
             return redirect(url_for('auth.gerenciar_usuarios'))
         try:
             nome = u.username
@@ -2042,8 +2102,8 @@ def alterar_role_usuario(id):
         if novo_role not in ('admin', 'user'):
             flash('Nível inválido.', 'error')
             return redirect(url_for('auth.gerenciar_usuarios'))
-        if u.username == 'Jhones':
-            flash('O administrador principal (Jhones) não pode ser alterado.', 'warning')
+        if getattr(u, 'is_root', False):
+            flash('A conta raiz do sistema não pode ter o nível alterado.', 'warning')
             return redirect(url_for('auth.gerenciar_usuarios'))
         u.role = novo_role
         ok, err = _safe_db_commit()

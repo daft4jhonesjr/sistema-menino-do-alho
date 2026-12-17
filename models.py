@@ -125,6 +125,10 @@ class Usuario(UserMixin, db.Model):
     # 2FA via TOTP (Google Authenticator)
     totp_secret = db.Column(db.String(64), nullable=True)
     two_factor_enabled = db.Column(db.Boolean, default=False, nullable=False, server_default='0')
+    # Flag de conta raiz — protege contra exclusão, rebaixamento e perda de
+    # vínculo com a Empresa Matriz. Imutável via UI; atribuído apenas pelo
+    # backfill de startup e nunca exposto em formulários ou endpoints de edição.
+    is_root = db.Column(db.Boolean, default=False, nullable=False, server_default='0')
 
     empresa = db.relationship('Empresa', backref=db.backref('usuarios', lazy='dynamic'))
 

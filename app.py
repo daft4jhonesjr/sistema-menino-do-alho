@@ -6743,6 +6743,52 @@ if not os.environ.get('SKIP_DB_BOOTSTRAP'):
             except Exception as e2:
                 db.session.rollback()
                 app.logger.error(f"Migração two_factor_enabled (usuarios) falhou: {e2}")
+        # Migração: coluna is_root em usuarios (conta raiz protegida)
+        try:
+            try:
+                _adicionar_coluna_se_ausente('usuarios', 'is_root', 'BOOLEAN NOT NULL DEFAULT FALSE')
+            except (OperationalError, Exception):
+                db.session.rollback()
+                _adicionar_coluna_se_ausente('usuarios', 'is_root', 'BOOLEAN DEFAULT 0')
+            app.logger.info('Migração: coluna is_root verificada em usuarios.')
+        except Exception as _e_root:
+            db.session.rollback()
+            app.logger.error('Migração is_root (usuarios) falhou: %s', _e_root)
+        # Backfill: promove a conta original para is_root=True, apenas uma vez
+        # (somente se nenhum registro já tiver is_root = True, garantindo idempotência).
+        # Prioridade: username='Jhones' com empresa_id=1; fallback: username='Jhones'
+        # com o menor id; assim um renomeio futuro não repromove outra conta.
+        try:
+            ja_tem_root = db.session.execute(
+                text("SELECT 1 FROM usuarios WHERE is_root = TRUE LIMIT 1")
+            ).fetchone()
+            if not ja_tem_root:
+                candidato = db.session.execute(
+                    text(
+                        "SELECT id FROM usuarios "
+                        "WHERE username = 'Jhones' "
+                        "ORDER BY CASE WHEN empresa_id = 1 THEN 0 ELSE 1 END, id ASC "
+                        "LIMIT 1"
+                    )
+                ).fetchone()
+                if candidato:
+                    db.session.execute(
+                        text("UPDATE usuarios SET is_root = TRUE WHERE id = :uid"),
+                        {'uid': candidato[0]},
+                    )
+                    db.session.commit()
+                    app.logger.info(
+                        'Backfill is_root: usuario id=%s promovido a conta raiz.',
+                        candidato[0],
+                    )
+                else:
+                    app.logger.info(
+                        'Backfill is_root: nenhum usuario Jhones encontrado; '
+                        'is_root=TRUE nao atribuido automaticamente.'
+                    )
+        except Exception as _e_backfill:
+            db.session.rollback()
+            app.logger.error('Backfill is_root falhou: %s', _e_backfill)
         # Migração: tabela de dispositivos confiáveis (2FA)
         try:
             from models import DispositivoConfiavel as _DC
