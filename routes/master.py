@@ -7,13 +7,30 @@ ativar/desativar tenants existentes (suspensão por inadimplência etc).
 Cadastro público de empresas NÃO existe — novos tenants nascem só aqui.
 
 Endpoints:
-    * master.master_admin                    GET/POST /master-admin
-    * master.master_toggle_empresa_ativo     POST     /master-admin/empresa/<id>/toggle_ativo
-    * master.diagnosticar_saldos             GET      /admin/diagnosticar_saldos
-    * master.recuperar_saldos                GET      /admin/recuperar_saldos
-    * master.limpar_valor_pago_fantasma      GET      /admin/limpar_valor_pago_fantasma
-    * master.inspect_venda                   GET      /admin/inspect_venda/<venda_id>
-    * master.auditar_lote_cliente            GET      /admin/auditar_lote_cliente/<cliente_id>
+    * master.master_admin                    GET/POST /master-admin          → @master_required
+    * master.master_toggle_empresa_ativo     POST     /master-admin/…        → @master_required
+
+Rotas de diagnóstico/manutenção de tenant (acesso DONO/admin intencional)
+-------------------------------------------------------------------------
+As rotas abaixo operam EXCLUSIVAMENTE sobre dados do tenant do usuário
+logado via ``query_tenant()``. Estão agrupadas aqui por conveniência de
+deploy, mas NÃO são restritas ao perfil MASTER porque:
+  1. Usam ``query_tenant(Venda)`` que requer ``empresa_id`` — se um MASTER
+     (sem empresa) as chamasse, ``query_tenant`` retornaria conjunto vazio,
+     tornando-as inúteis.
+  2. Nenhum template ou script JS as referencia; são chamadas manualmente
+     por desenvolvedores ou pelo DONO para manutenção do próprio tenant.
+  3. Toda leitura/escrita é escopo-isolada pelo ``tenant_required``.
+
+TODO (futuro): mover estas rotas para um blueprint dedicado
+``tenant_tools_bp`` e adicionar suporte a ``?empresa_id=`` para que o
+MASTER também possa operar sobre qualquer tenant via parâmetro explícito.
+
+    * master.diagnosticar_saldos             GET      /admin/diagnosticar_saldos        → @admin_required (tenant-scoped)
+    * master.recuperar_saldos                GET      /admin/recuperar_saldos           → @admin_required (tenant-scoped)
+    * master.limpar_valor_pago_fantasma      GET      /admin/limpar_valor_pago_fantasma → @admin_required (tenant-scoped)
+    * master.inspect_venda                   GET      /admin/inspect_venda/<venda_id>   → @admin_required (tenant-scoped)
+    * master.auditar_lote_cliente            GET      /admin/auditar_lote_cliente/<id>  → @admin_required (tenant-scoped)
 """
 import logging
 import os

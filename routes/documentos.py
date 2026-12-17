@@ -45,6 +45,7 @@ tenants (debug de OCR, raio-x, limpeza global).
 """
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+import hmac
 import html
 import io
 import os
@@ -379,6 +380,20 @@ def _entregar_pdf_nuvem_ou_redirect(url, nome):
     return _resposta_pdf_bytes(dados, nome)
 
 
+def _token_igual(enviado: str, esperado: str) -> bool:
+    """Compara dois tokens em tempo constante (mitiga timing attacks).
+
+    Ambos os lados são coercidos para str e codificados em UTF-8 antes da
+    comparação, evitando TypeError quando um dos valores é None.
+    Retorna False se qualquer um deles for vazio.
+    """
+    a = (enviado or '').encode('utf-8')
+    b = (esperado or '').encode('utf-8')
+    if not a or not b:
+        return False
+    return hmac.compare_digest(a, b)
+
+
 def _token_upload_required(f):
     """Permite autenticação via token no header Authorization (para robô)."""
     from functools import wraps
@@ -388,8 +403,13 @@ def _token_upload_required(f):
         token_esperado = os.environ.get('API_TOKEN')
         if not token_esperado:
             return jsonify({'mensagem': 'API_TOKEN não configurado no ambiente.'}), 503
-        auth = request.headers.get('Authorization', '')
-        if auth == token_esperado or auth == f'Bearer {token_esperado}':
+        auth = request.headers.get('Authorization', '') or ''
+        # Aceita token puro ou com prefixo "Bearer " — comparação em tempo constante.
+        token_ok = (
+            _token_igual(auth, token_esperado)
+            or _token_igual(auth, f'Bearer {token_esperado}')
+        )
+        if token_ok:
             return f(*args, **kwargs)
         return jsonify({'mensagem': 'Token inválido ou ausente.'}), 403
     return decorated
@@ -976,8 +996,13 @@ def api_receber_automatico():
         token_esperado = os.environ.get('API_RECEBER_AUTOMATICO_TOKEN')
         if not token_esperado:
             return jsonify({'status': 'erro', 'mensagem': 'API_RECEBER_AUTOMATICO_TOKEN não configurado no ambiente.'}), 503
-        auth = request.headers.get('Authorization', '')
-        if auth != token_esperado and auth != f'Bearer {token_esperado}':
+        auth = request.headers.get('Authorization', '') or ''
+        # Comparação em tempo constante — mitiga timing attack.
+        token_ok = (
+            _token_igual(auth, token_esperado)
+            or _token_igual(auth, f'Bearer {token_esperado}')
+        )
+        if not token_ok:
             return jsonify({'status': 'erro', 'mensagem': 'Token inválido ou ausente.'}), 403
 
         arquivo = request.files.get('file') or request.files.get('arquivo') or request.files.get('documento')
@@ -1218,7 +1243,7 @@ def api_bot_upload():
         )
         # ──────────────────────────────────────────────────────────────────────────────────
 
-        token_enviado = request.headers.get('X-API-KEY')
+        token_enviado = request.headers.get('X-API-KEY') or ''
         token_verdadeiro = os.environ.get('API_BOT_TOKEN')
 
         if not token_verdadeiro:
@@ -1227,10 +1252,11 @@ def api_bot_upload():
             )
             return jsonify({'erro': 'Servidor mal configurado: API_BOT_TOKEN ausente.'}), 503
 
-        if token_enviado != token_verdadeiro:
+        # Comparação em tempo constante — mitiga timing attack.
+        if not _token_igual(token_enviado, token_verdadeiro):
             current_app.logger.warning(
                 "[api_bot_upload] ❌ Token inválido recebido. Token enviado: '%s...'",
-                (token_enviado or '')[:8],
+                token_enviado[:8],
             )
             return jsonify({'erro': 'Acesso negado. Token inválido ou ausente.'}), 403
 

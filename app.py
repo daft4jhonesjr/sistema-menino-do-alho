@@ -3580,12 +3580,30 @@ def _reprocessar_vencimentos_vendas():
     vendas = Venda.query.filter(Venda.caminho_boleto.isnot(None)).all()
     resultado['total'] = len(vendas)
     
+    # Diretório raiz permitido para boletos (containment check).
+    base_permitida = os.path.normpath(base_dir)
+
     for venda in vendas:
         caminho = (venda.caminho_boleto or '').strip()
         if not caminho:
             continue
-        
-        path_full = os.path.join(base_dir, caminho)
+
+        # Resolve o caminho absoluto e confirma que permanece dentro de base_dir
+        # (mitiga path traversal caso um valor corrompido no banco contenha "../").
+        candidato = os.path.normpath(
+            caminho if os.path.isabs(caminho) else os.path.join(base_dir, caminho)
+        )
+        if not (candidato == base_permitida or candidato.startswith(base_permitida + os.sep)):
+            app.logger.warning(
+                '_reprocessar_vencimentos_vendas: caminho fora da base permitida '
+                '(venda_id=%s caminho=%r) — ignorado.',
+                venda.id, caminho,
+            )
+            resultado['erros'] += 1
+            resultado['detalhes'].append(f"Venda {venda.id}: Caminho inválido bloqueado por segurança")
+            continue
+
+        path_full = candidato
         if not os.path.isfile(path_full):
             resultado['erros'] += 1
             resultado['detalhes'].append(f"Venda {venda.id}: Arquivo não encontrado: {caminho}")
@@ -8539,9 +8557,11 @@ def backup_diario_email():
             'destinatarios': enviados,
         }), 200
     except RuntimeError as e:
-        # RuntimeError aqui carrega mensagem de negócio (ex.: "nenhum admin
-        # com e-mail cadastrado") — pode ir para o cliente.
-        return jsonify({'erro': str(e)}), 404
+        # RuntimeError carrega mensagem de negócio, mas str(e) pode vazar
+        # paths internos se originado de bibliotecas de terceiros.
+        # Logamos o detalhe e devolvemos mensagem genérica ao caller.
+        current_app.logger.warning('backup_diario_email RuntimeError: %s', e)
+        return jsonify({'erro': 'Nenhum destinatário configurado ou dados de backup indisponíveis.'}), 404
     except Exception as e:
         from services.error_utils import erro_json
         return erro_json(

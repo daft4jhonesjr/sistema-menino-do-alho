@@ -1133,6 +1133,9 @@ def novo_produto():
         try:
             nacionalidade, marca, tamanho = _validar_sacola(tipo, nacionalidade, marca, tamanho)
         except ValueError as e:
+            # _validar_sacola só levanta mensagens de validação de UI explícitas
+            # (ex.: "Para SACOLA, tamanho deve ser P, M, G ou S/N.").
+            # str(e) é seguro neste ponto — não contém paths, SQL ou stack trace.
             if _is_ajax():
                 return jsonify(ok=False, mensagem=str(e)), 400
             flash(str(e), 'error')
@@ -1271,6 +1274,7 @@ def editar_produto(id):
             try:
                 nacionalidade, marca, tamanho = _validar_sacola(tipo, nacionalidade, marca, tamanho)
             except ValueError as e:
+                # _validar_sacola só levanta mensagens de validação de UI — str(e) é seguro.
                 return _erro_validacao(str(e))
             if tipo_upper == 'BACALHAU':
                 if not marca:
@@ -1424,7 +1428,8 @@ def editar_produto(id):
             return jsonify({
                 'ok': False,
                 'success': False,
-                'error': f'Falha ao processar operação: {str(e)}',
+                # str(e) poderia expor detalhes internos — devolvemos mensagem genérica.
+                'error': msg,
             }), 500
         flash(msg, 'error')
         return redirect(url_for('produtos.listar_produtos'))
@@ -1809,7 +1814,11 @@ def importar_produtos():
                         db.session.rollback()
                         ctx = (nome_produto_arquivo or f'linha {linha_num}')
                         ctx = (ctx[:45] + '...') if len(ctx) > 45 else ctx
-                        erros_detalhados.append(_msg_linha(linha_num, ctx, str(e), True))
+                        # Loga o detalhe real; exibe mensagem genérica no HTML (evita exposição interna).
+                        current_app.logger.error(
+                            'importar_produtos linha %s (%s): %s', linha_num, ctx, e, exc_info=True
+                        )
+                        erros_detalhados.append(_msg_linha(linha_num, ctx, 'Erro ao processar esta linha.', True))
                         erros += 1
                 if filepath and os.path.exists(filepath):
                     os.remove(filepath)
@@ -1832,7 +1841,17 @@ def importar_produtos():
                         os.remove(filepath)
                     except Exception:
                         pass
-                return render_template('produtos/importar.html', erros_detalhados=[f'Erro ao processar o arquivo: {str(e)}'], sucesso=0, erros=1)
+                # str(e) poderia expor paths ou detalhes de SQL — logamos o real e
+                # devolvemos mensagem genérica ao usuário.
+                current_app.logger.error(
+                    'importar_produtos: erro ao processar CSV: %s', e, exc_info=True
+                )
+                return render_template(
+                    'produtos/importar.html',
+                    erros_detalhados=['Erro ao processar o arquivo. Verifique o formato e tente novamente.'],
+                    sucesso=0,
+                    erros=1,
+                )
         return render_template('produtos/importar.html')
 
     return _importar()
