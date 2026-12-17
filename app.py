@@ -13,6 +13,7 @@ from extensions import (
     cache,
     limiter,
     init_extensions,
+    get_client_ip,
 )
 from models import (
     Cliente,
@@ -169,7 +170,7 @@ def registrar_log(acao: str, modulo: str, descricao: str, arquivo_anexo: str | N
     """
     try:
         usuario_id = current_user.id if current_user and current_user.is_authenticated else None
-        ip = request.remote_addr if request else None
+        ip = get_client_ip() if request else None
         log = LogAtividade(
             usuario_id=usuario_id,
             acao=acao,
@@ -5143,9 +5144,7 @@ def _auditar_entrada_requisicao():
                     '/apple-touch-icon-precomposed.png', '/robots.txt')
     ):
         return
-    ip_raw = request.headers.get('X-Forwarded-For', request.remote_addr) or '-'
-    # X-Forwarded-For pode ser lista "client, proxy1, proxy2" — pega o primeiro
-    ip = ip_raw.split(',')[0].strip()
+    ip = get_client_ip()
     app.logger.info('--> [%s] %s | IP: %s', request.method, path, ip)
 
 

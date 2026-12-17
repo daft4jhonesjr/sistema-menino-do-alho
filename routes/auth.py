@@ -50,7 +50,7 @@ from models import (
     PERFIL_DONO, PERFIL_FUNCIONARIO, PERFIL_MASTER,
     MODULOS_PERMISSAO,
 )
-from extensions import limiter
+from extensions import limiter, get_client_ip, get_redis_client
 from services.auth_utils import (
     tenant_required, admin_required,
     _pos_login_landing, _is_safe_next_url,
@@ -179,11 +179,9 @@ def _autorizar_com_senha_do_logado(senha_informada):
     return check_password_hash(hash_logado, senha)
 
 
-def _extrair_ip_cliente():
-    """IP real do cliente, respeitando proxy reverso (Render, nginx, etc.)."""
-    forwarded = request.headers.get('X-Forwarded-For', request.remote_addr) or ''
-    ip = forwarded.split(',')[0].strip()
-    return (ip or None)[:45]
+def _extrair_ip_cliente() -> str:
+    """Delega para o helper centralizado em extensions (rightmost-N XFF)."""
+    return get_client_ip()
 
 
 def extrair_dispositivo_legivel(user_agent_str):
@@ -525,49 +523,162 @@ MSG_LOGIN_BLOQUEADO = (
 )
 _LOGIN_MAX_FALHAS = 5
 _LOGIN_JANELA_SEGUNDOS = 300  # 5 minutos
-_LOGIN_FALHAS_LOCK = threading.Lock()
-# chave "ip|username" -> {'count': int, 'window_start': float}
-_LOGIN_FALHAS = {}
+
+
+# ============================================================
+# _BruteForceStore — contadores de tentativas com Redis + fallback
+# ============================================================
+
+class _BruteForceStore:
+    """Backend para contadores de brute-force (login e 2FA).
+
+    Prioridade:
+        1. **Redis** — compartilhado entre workers Gunicorn, usa INCR
+           atômico + EXPIRE.  Chaves expiram automaticamente após a janela.
+        2. **Memória local** (fallback) — dicionário protegido por
+           ``threading.Lock`` com timestamps ``time.time()``.  Sem Timer
+           nem threads em background (evita ``RuntimeError: thread already
+           started`` no Python 3.13 + Sentry).  Limpeza passiva: expirados
+           são removidos ao acessar a chave ou quando o dict ultrapassa
+           ``_MEM_MAX`` entradas.
+
+    Namespace Redis: ``mda:bf:<chave>`` (nunca colide com Flask-Limiter
+    ou Flask-Caching, que usam prefixos ``FLASK_LIMITER`` / ``flask_cache``).
+    """
+
+    _REDIS_NS = 'mda:bf:'
+    _MEM_MAX = 5_000           # máx. entradas em memória antes da limpeza
+    _WARN_THROTTLE_S = 60.0    # intervalo mínimo (s) entre warnings de Redis
+
+    def __init__(self):
+        self._mem: dict = {}
+        self._lock = threading.Lock()
+        self._last_warn = 0.0  # time.monotonic()
+
+    # ── Redis ─────────────────────────────────────────────────────────────
+
+    def _r(self):
+        """Retorna cliente Redis ou None."""
+        return get_redis_client()
+
+    def _warn(self, exc):
+        agora = time.monotonic()
+        if agora - self._last_warn >= self._WARN_THROTTLE_S:
+            self._last_warn = agora
+            try:
+                from flask import current_app
+                current_app.logger.warning(
+                    'BruteForceStore: Redis indisponível, usando fallback em memória — %s',
+                    exc,
+                )
+            except RuntimeError:
+                pass  # fora de contexto de request/app
+
+    # ── Fallback em memória ───────────────────────────────────────────────
+
+    def _mem_esta_bloqueado(self, chave, max_falhas, janela_s):
+        agora = time.time()
+        with self._lock:
+            info = self._mem.get(chave)
+            if not info:
+                return False
+            if agora - info['t'] >= janela_s:
+                self._mem.pop(chave, None)
+                return False
+            return info['n'] >= max_falhas
+
+    def _mem_registrar_falha(self, chave, janela_s, max_falhas):
+        agora = time.time()
+        with self._lock:
+            # Limpeza passiva quando o dicionário fica grande demais
+            if len(self._mem) >= self._MEM_MAX:
+                expirados = [
+                    k for k, v in list(self._mem.items())
+                    if agora - v['t'] >= janela_s
+                ]
+                for k in expirados[:200]:
+                    self._mem.pop(k, None)
+            info = self._mem.get(chave)
+            if not info or agora - info['t'] >= janela_s:
+                self._mem[chave] = {'n': 1, 't': agora}
+                return False
+            info['n'] += 1
+            return info['n'] >= max_falhas
+
+    def _mem_zerar(self, chave):
+        with self._lock:
+            self._mem.pop(chave, None)
+
+    # ── API pública ───────────────────────────────────────────────────────
+
+    def esta_bloqueado(self, chave, max_falhas, janela_s):
+        """Retorna True se ``chave`` excedeu ``max_falhas`` na ``janela_s``."""
+        r = self._r()
+        if r is not None:
+            try:
+                val = r.get(f'{self._REDIS_NS}{chave}')
+                return val is not None and int(val) >= max_falhas
+            except Exception as exc:
+                self._warn(exc)
+        return self._mem_esta_bloqueado(chave, max_falhas, janela_s)
+
+    def registrar_falha(self, chave, janela_s, max_falhas):
+        """Incrementa o contador; retorna True se atingiu ``max_falhas``."""
+        r = self._r()
+        if r is not None:
+            try:
+                rkey = f'{self._REDIS_NS}{chave}'
+                count = r.incr(rkey)
+                if count == 1:
+                    r.expire(rkey, int(janela_s))
+                return count >= max_falhas
+            except Exception as exc:
+                self._warn(exc)
+        return self._mem_registrar_falha(chave, janela_s, max_falhas)
+
+    def zerar(self, chave):
+        """Remove o contador (login/2FA bem-sucedido)."""
+        r = self._r()
+        if r is not None:
+            try:
+                r.delete(f'{self._REDIS_NS}{chave}')
+                return
+            except Exception as exc:
+                self._warn(exc)
+        self._mem_zerar(chave)
+
+
+# Singleton compartilhado por todo o blueprint
+_brute_store = _BruteForceStore()
 
 
 def _chave_falha_login(username):
     ip = _extrair_ip_cliente() or 'unknown'
     user_norm = (username or '').strip().lower()
-    return f'{ip}|{user_norm}'
+    return f'login:{ip}|{user_norm}'
 
 
 def _login_esta_bloqueado(username):
     """True se IP+username já atingiu o limite de falhas na janela atual."""
-    chave = _chave_falha_login(username)
-    agora = time.time()
-    with _LOGIN_FALHAS_LOCK:
-        info = _LOGIN_FALHAS.get(chave)
-        if not info:
-            return False
-        if agora - info['window_start'] >= _LOGIN_JANELA_SEGUNDOS:
-            _LOGIN_FALHAS.pop(chave, None)
-            return False
-        return info['count'] >= _LOGIN_MAX_FALHAS
+    return _brute_store.esta_bloqueado(
+        _chave_falha_login(username),
+        _LOGIN_MAX_FALHAS,
+        _LOGIN_JANELA_SEGUNDOS,
+    )
 
 
 def _registrar_falha_login(username):
     """Incrementa falhas consecutivas; retorna True se passou a estar bloqueado."""
-    chave = _chave_falha_login(username)
-    agora = time.time()
-    with _LOGIN_FALHAS_LOCK:
-        info = _LOGIN_FALHAS.get(chave)
-        if not info or agora - info['window_start'] >= _LOGIN_JANELA_SEGUNDOS:
-            _LOGIN_FALHAS[chave] = {'count': 1, 'window_start': agora}
-            return False
-        info['count'] += 1
-        return info['count'] >= _LOGIN_MAX_FALHAS
+    return _brute_store.registrar_falha(
+        _chave_falha_login(username),
+        _LOGIN_JANELA_SEGUNDOS,
+        _LOGIN_MAX_FALHAS,
+    )
 
 
 def _zerar_falhas_login(username):
     """Zera o contador após login bem-sucedido (bloqueio nunca é permanente)."""
-    chave = _chave_falha_login(username)
-    with _LOGIN_FALHAS_LOCK:
-        _LOGIN_FALHAS.pop(chave, None)
+    _brute_store.zerar(_chave_falha_login(username))
 
 
 def _responder_erro_login(mensagem, status=401):
@@ -761,37 +872,32 @@ def logout():
 # HELPERS 2FA
 # ============================================================
 
-_2FA_TENTATIVAS_LOCK = threading.Lock()
-_2FA_TENTATIVAS = {}  # chave: usuario_id -> {'count': int, 'window_start': float}
 _2FA_MAX_TENTATIVAS = 5
 _2FA_JANELA_SEGUNDOS = 300  # 5 minutos
 
 
+def _chave_2fa(usuario_id):
+    return f'2fa:{usuario_id}'
+
+
 def _2fa_esta_bloqueado(usuario_id):
-    agora = time.time()
-    with _2FA_TENTATIVAS_LOCK:
-        info = _2FA_TENTATIVAS.get(usuario_id)
-        if not info:
-            return False
-        if agora - info['window_start'] >= _2FA_JANELA_SEGUNDOS:
-            _2FA_TENTATIVAS.pop(usuario_id, None)
-            return False
-        return info['count'] >= _2FA_MAX_TENTATIVAS
+    return _brute_store.esta_bloqueado(
+        _chave_2fa(usuario_id),
+        _2FA_MAX_TENTATIVAS,
+        _2FA_JANELA_SEGUNDOS,
+    )
 
 
 def _registrar_falha_2fa(usuario_id):
-    agora = time.time()
-    with _2FA_TENTATIVAS_LOCK:
-        info = _2FA_TENTATIVAS.get(usuario_id)
-        if not info or agora - info['window_start'] >= _2FA_JANELA_SEGUNDOS:
-            _2FA_TENTATIVAS[usuario_id] = {'count': 1, 'window_start': agora}
-        else:
-            info['count'] += 1
+    _brute_store.registrar_falha(
+        _chave_2fa(usuario_id),
+        _2FA_JANELA_SEGUNDOS,
+        _2FA_MAX_TENTATIVAS,
+    )
 
 
 def _zerar_tentativas_2fa(usuario_id):
-    with _2FA_TENTATIVAS_LOCK:
-        _2FA_TENTATIVAS.pop(usuario_id, None)
+    _brute_store.zerar(_chave_2fa(usuario_id))
 
 
 def _gerar_cookie_dispositivo_confiavel(response, usuario_id, dispositivo_str):

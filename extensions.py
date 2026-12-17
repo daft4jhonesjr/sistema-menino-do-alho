@@ -35,7 +35,9 @@ funcionando enquanto a refatoração dos blueprints existentes não termina.
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import threading
 
 from flask import request
 from flask_login import LoginManager
@@ -54,11 +56,113 @@ csrf = CSRFProtect()
 cache = Cache(config={'CACHE_TYPE': 'SimpleCache'})
 
 
-def _get_client_ip():
-    """IP real do cliente atrás de proxy reverso (Render, nginx, etc.)."""
-    forwarded = request.headers.get('X-Forwarded-For', request.remote_addr) or ''
-    ip = forwarded.split(',')[0].strip()
-    return ip or get_remote_address()
+def get_client_ip() -> str:
+    """IP real do cliente, resistente a spoofing via X-Forwarded-For.
+
+    Lógica (da mais à menos confiável):
+
+    1. **Cloudflare** — se ``TRUST_CF_CONNECTING_IP=1``, usa o cabeçalho
+       ``Cf-Connecting-Ip`` (injetado pelo edge da Cloudflare, não
+       acessível ao cliente).
+
+    2. **X-Forwarded-For da direita para a esquerda** — com ``N =
+       TRUSTED_PROXY_HOPS`` (padrão ``1`` para Render com 1 proxy):
+       pega ``partes[-N]``.  O proxy mais próximo da aplicação (Render)
+       *acrescenta* o IP real à direita, logo o último elemento é o que
+       o proxy efetivamente viu e não pode ser falsificado pelo cliente.
+
+    3. **Fallback**: ``request.remote_addr``.
+
+    Env vars:
+        TRUST_CF_CONNECTING_IP  ``'1'`` ou ``'true'`` → prioriza Cloudflare.
+        TRUSTED_PROXY_HOPS      Inteiro >= 1 (default ``1``).
+        DEBUG_PROXY_HEADERS     ``'1'`` → emite log DEBUG com contagem de hops.
+    """
+    # ── Diagnóstico opcional ──────────────────────────────────────────────
+    if os.environ.get('DEBUG_PROXY_HEADERS') == '1':
+        try:
+            from flask import current_app
+            xff = request.headers.get('X-Forwarded-For', '')
+            cf = request.headers.get('Cf-Connecting-Ip', '')
+            current_app.logger.debug(
+                'PROXY_HEADERS XFF=%d itens cf_ip=%s',
+                len([x for x in xff.split(',') if x.strip()]),
+                bool(cf),
+            )
+        except RuntimeError:
+            pass  # fora de contexto de request
+
+    # ── Cloudflare (Cf-Connecting-Ip) ─────────────────────────────────────
+    if os.environ.get('TRUST_CF_CONNECTING_IP', '').lower() in ('1', 'true'):
+        cf_ip = (request.headers.get('Cf-Connecting-Ip') or '').strip()
+        if cf_ip:
+            try:
+                ipaddress.ip_address(cf_ip)
+                return cf_ip[:45]
+            except ValueError:
+                pass
+
+    # ── X-Forwarded-For: leitura da direita para a esquerda ───────────────
+    try:
+        hops = max(1, int(os.environ.get('TRUSTED_PROXY_HOPS', '1')))
+    except (TypeError, ValueError):
+        hops = 1
+
+    xff = (request.headers.get('X-Forwarded-For') or '').strip()
+    if xff:
+        partes = [p.strip() for p in xff.split(',') if p.strip()]
+        # O proxy mais próximo acrescenta o IP à DIREITA → tomamos o índice
+        # (-hops) a contar da direita, que é o IP que o primeiro proxy
+        # confiável viu e não pode ser forjado pelo cliente.
+        idx = -hops
+        if abs(idx) <= len(partes):
+            candidato = partes[idx]
+            try:
+                ipaddress.ip_address(candidato)
+                return candidato[:45]
+            except ValueError:
+                pass
+
+    # ── Fallback: conexão TCP direta ──────────────────────────────────────
+    return (request.remote_addr or '0.0.0.0')[:45]
+
+
+# Alias privado preservado por compatibilidade com Limiter key_func
+_get_client_ip = get_client_ip
+
+
+# ── Cliente Redis lazy singleton ──────────────────────────────────────────
+_redis_client = None
+_redis_client_lock = threading.Lock()
+
+
+def get_redis_client():
+    """Retorna cliente Redis (singleton lazy) ou ``None`` se não configurado.
+
+    Usa ``REDIS_URL`` do ambiente.  Não conecta imediatamente — redis-py
+    usa pool de conexões lazy, portanto erros de rede só aparecem ao
+    executar comandos.  Callers devem capturar exceções individualmente.
+    """
+    global _redis_client  # noqa: PLW0603
+    if _redis_client is not None:
+        return _redis_client
+    redis_url = os.environ.get('REDIS_URL')
+    if not redis_url:
+        return None
+    with _redis_client_lock:
+        if _redis_client is not None:  # double-checked locking
+            return _redis_client
+        try:
+            import redis as _redis_lib  # noqa: PLC0415
+            _redis_client = _redis_lib.from_url(
+                redis_url,
+                decode_responses=True,
+                socket_timeout=1.0,
+                socket_connect_timeout=1.0,
+            )
+            return _redis_client
+        except Exception:
+            return None
 
 
 # Rate Limiting global. Defaults: 3000/dia, 300/hora — limites largos por
@@ -72,7 +176,7 @@ def _get_client_ip():
 # init_extensions() via app.config para permitir a escolha Redis/memória
 # em runtime (sem reaproveitar o objeto em múltiplos processos/workers).
 limiter = Limiter(
-    key_func=_get_client_ip,
+    key_func=get_client_ip,
     default_limits=['3000 per day', '300 per hour'],
 )
 
@@ -141,4 +245,6 @@ __all__ = [
     'cache',
     'limiter',
     'init_extensions',
+    'get_client_ip',
+    'get_redis_client',
 ]
