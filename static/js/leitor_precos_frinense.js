@@ -528,17 +528,105 @@
         return { secao: secao, corte: corte };
     }
 
+    function ehCodigoInicial(token) {
+        if (/[A-Za-z]/.test(token)) return false;
+        var digitos = String(token || '').replace(/\D/g, '');
+        if (digitos.length < 4) return false;
+        if (digitos === '400' || digitos === '500') return false;
+        return true;
+    }
+
+    function tirarCodigosIniciais(texto) {
+        var partes = String(texto || '').trim().split(/\s+/);
+        var i = 0;
+        while (i < partes.length && ehCodigoInicial(partes[i])) i += 1;
+        return partes.slice(i).join(' ');
+    }
+
+    function tirarNumerosFinais(texto) {
+        var s = String(texto || '').replace(/\s+/g, ' ').trim();
+        var milhar = /\d{1,3}(?:\.\d{3})+,\d{2,4}$/;
+        var decimal = /\d{1,4}[.,]\d{2,4}$/;
+        var anterior = null;
+        while (s && s !== anterior) {
+            anterior = s;
+            if (milhar.test(s)) s = s.replace(milhar, '').trim();
+            else if (decimal.test(s)) s = s.replace(decimal, '').trim();
+        }
+        return s;
+    }
+
+    function tirarMarcaFinal(texto) {
+        return String(texto || '').replace(/\s+(?:FRINENSE|M\.?\s*DIVERSOS)\s*$/i, '').trim();
+    }
+
+    function descricaoDoItem(linha) {
+        var texto = tirarCodigosIniciais(linha && linha.text);
+        texto = tirarNumerosFinais(texto);
+        texto = tirarMarcaFinal(texto);
+        return texto.replace(/\s+/g, ' ').trim();
+    }
+
+    function corrigirGramatura(texto) {
+        return String(texto || '')
+            .replace(/(^|[^0-9])([45])[0Oo]{2}([qQ9])(?![0-9A-Za-z])/g, function (_, borda, dezena) {
+                return borda + dezena + '00g';
+            })
+            .replace(/(^|[^0-9])([45])[0Oo]{2}(?![0-9])/g, function (_, borda, dezena) {
+                return borda + dezena + '00';
+            });
+    }
+
+    function temPacote400(texto) {
+        if (/(^|[^0-9])[0O][,.]4\s*kg\b/i.test(texto)) return true;
+        return /(?:^|[^0-9])400(?:\s*[gG])?(?![0-9])/i.test(texto);
+    }
+
+    function temPacote500(texto) {
+        if (/(^|[^0-9])[0O][,.]5\s*kg\b/i.test(texto)) return true;
+        return /(?:^|[^0-9])500(?:\s*[gG])?(?![0-9])/i.test(texto);
+    }
+
     function embalagemCliente(texto, dest) {
         if (dest && dest.corte === 'ROJÃO 2X5KG') return '1x30kg';
+        var gramatura = corrigirGramatura(texto);
+        if (temPacote400(gramatura)) return '25x400g';
+        if (temPacote500(gramatura)) return '20x500g';
         var s = norm(texto);
-        if (/400\s*G\b/.test(s)) return '25x400g';
-        if (/500\s*G\b/.test(s)) return '20x500g';
         if (/3\s*X\s*10|\b10\s*KG\b/.test(s)) return '3x10kg';
         if (/1\s*X\s*30|\b30\s*KG\b/.test(s)) return '1x30kg';
         if (/(?:^|\s)[1IL]\s*KG\b/.test(s)) return '1kg';
         if (/2\s*X\s*5|6\s*X\s*5|\b5\s*KG\b/.test(s)) return '6x5kg';
         if (/\bKG\b/.test(s)) return '6x5kg';
         return '1x30kg';
+    }
+
+    function clienteNoDom(secao, corte, emb) {
+        if (typeof document === 'undefined' || !document.querySelectorAll) return false;
+        var linhas = document.querySelectorAll('tr[data-secao][data-corte][data-emb]');
+        var i;
+        for (i = 0; i < linhas.length; i++) {
+            var tr = linhas[i];
+            if (
+                tr.getAttribute('data-secao') === secao &&
+                tr.getAttribute('data-corte') === corte &&
+                tr.getAttribute('data-emb') === emb
+            ) {
+                return !!tr.querySelector('[data-lado="cliente"]');
+            }
+        }
+        return false;
+    }
+
+    function registrarLinhaCliente(descricao, dest, emb, valor) {
+        if (typeof console === 'undefined' || !console.debug) return;
+        console.debug('pedido cliente', {
+            descricaoIsolada: descricao,
+            corte: dest ? dest.corte : null,
+            embalagem: emb || null,
+            brutoUnit: valor,
+            inputEncontrado: !!(dest && emb && clienteNoDom(dest.secao, dest.corte, emb))
+        });
     }
 
     function tokenNumerico(texto) {
@@ -630,16 +718,20 @@
         var celulas = 0;
         for (i = 0; i < linhas.length; i++) {
             var linha = linhas[i];
-            var dest = corteCliente(linha.text);
-            if (!dest) continue;
-            var emb = embalagemCliente(linha.text, dest);
-            if (!emb) continue;
-            var validas = (EMBALAGENS[dest.secao] || {})[dest.corte] || [];
-            if (validas.indexOf(emb) < 0) {
-                if (emb === '1kg' && validas.indexOf('1x30kg') >= 0) emb = '1x30kg';
-                else continue;
-            }
+            var descricao = descricaoDoItem(linha);
+            if (!descricao) continue;
+            var dest = corteCliente(descricao);
+            var emb = dest ? embalagemCliente(descricao, dest) : null;
             var valor = brutoUnit(numerosDaLinha(linha));
+            if (dest && emb) {
+                var validas = (EMBALAGENS[dest.secao] || {})[dest.corte] || [];
+                if (validas.indexOf(emb) < 0) {
+                    if (emb === '1kg' && validas.indexOf('1x30kg') >= 0) emb = '1x30kg';
+                    else emb = null;
+                }
+            }
+            registrarLinhaCliente(descricao, dest, emb, valor);
+            if (!dest || !emb) continue;
             if (valor == null || valor <= 0 || valor > 999.99) continue;
             var modo = (emb === '20x500g' || emb === '25x400g') ? 'pacote' : 'kg';
             var jaExistia = dados[dest.secao]

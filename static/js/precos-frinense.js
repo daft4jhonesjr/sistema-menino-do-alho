@@ -288,6 +288,10 @@
                             box.setAttribute('data-valor', modo);
                             pintarModo(box);
                         }
+                        if (emb === '20x500g' || emb === '25x400g') {
+                            input.dispatchEvent(new Event('input', { bubbles: true }));
+                            input.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
                     }
                 }
             }

@@ -102,6 +102,7 @@ const cliente = leitor.parsearPedidoCliente(pedido);
 assert.strictEqual(cliente.cliente_nome, 'Jns Comercio De Produtos Alimenticios Ltda');
 assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['25x400g'].valor, 18);
 assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['25x400g'].modo, 'pacote');
+assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['20x500g'], undefined);
 assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['20x500g'].valor, 23.05);
 assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['20x500g'].modo, 'pacote');
 assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['1kg'], undefined);
@@ -165,6 +166,44 @@ const lidoComoL = leitor.parsearPedidoCliente({
 });
 assert.strictEqual(lidoComoL.dados.jerkedbeef.CUPIM['1kg'].valor, 41);
 assert.strictEqual(lidoComoL.dados.jerkedbeef.CUPIM['6x5kg'], undefined);
+
+function lerLinha(texto) {
+    return leitor.parsearPedidoCliente({ lines: [linha(texto, 20)] }).dados.jerkedbeef;
+}
+
+const comCodigo = lerLinha('7891234567890 Charque 400 Dianteiro Frinense 250,000 18,0000 4.500,00');
+assert.strictEqual(comCodigo.DIANTEIRO['25x400g'].valor, 18);
+assert.strictEqual(comCodigo.DIANTEIRO['25x400g'].modo, 'pacote');
+assert.strictEqual(comCodigo.DIANTEIRO['20x500g'], undefined);
+
+const colado = lerLinha('Charque 400g Dianteiro 250,000 18,00004.500,00');
+assert.strictEqual(colado.DIANTEIRO['25x400g'].valor, 18);
+assert.strictEqual(colado.DIANTEIRO['20x500g'], undefined);
+
+const total400 = lerLinha('Charque 500g Traseiro L.P. 80,000 23,0500 1.400,00');
+assert.strictEqual(total400['LAGARTO PLANO']['20x500g'].valor, 23.05);
+assert.strictEqual(total400['LAGARTO PLANO']['25x400g'], undefined);
+
+const semG = lerLinha('001234 Charque 500 Dianteiro M.Diversos 10,000 23,0500 230,50');
+assert.strictEqual(semG.DIANTEIRO['20x500g'].valor, 23.05);
+assert.strictEqual(semG.DIANTEIRO['25x400g'], undefined);
+
+const quartoKg = lerLinha('Charque 0,4kg Dianteiro 2,000 18,6400 37,28');
+assert.strictEqual(quartoKg.DIANTEIRO['25x400g'].valor, 18.64);
+const meioKg = lerLinha('Charque 0,5kg Traseiro 2,000 23,0500 46,10');
+assert.strictEqual(meioKg.TRASEIRO['20x500g'].valor, 23.05);
+
+const ocrG = lerLinha('Charque 4OOq Dianteiro 1,000 18,0000 18,00');
+assert.strictEqual(ocrG.DIANTEIRO['25x400g'].valor, 18);
+const ocr9 = lerLinha('Charque 5009 Traseiro 1,000 18,6400 18,64');
+assert.strictEqual(ocr9.TRASEIRO['25x400g'], undefined);
+assert.strictEqual(ocr9.TRASEIRO['20x500g'].valor, 18.64);
+
+const maior = lerLinha('Charque 1400 Dianteiro 1,000 30,0000 30,00');
+assert.strictEqual(maior.DIANTEIRO['25x400g'], undefined);
+assert.strictEqual(maior.DIANTEIRO['1x30kg'].valor, 30);
+const quatroMil = lerLinha('Charque 4500 Dianteiro 1,000 30,0000 30,00');
+assert.strictEqual(quatroMil.DIANTEIRO['20x500g'], undefined);
 
 assert.strictEqual(
     leitor.textoProgresso({ status: 'recognizing text', progress: 0.65 }),
