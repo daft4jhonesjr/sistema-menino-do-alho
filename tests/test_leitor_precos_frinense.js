@@ -105,20 +105,66 @@ assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['25x400g'].modo, 'pacote')
 assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['20x500g'].valor, 23.05);
 assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['20x500g'].modo, 'pacote');
 assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['1kg'], undefined);
-assert.strictEqual(cliente.dados.jerkedbeef.TRASEIRO['1x30kg'].valor, 34.2);
-assert.strictEqual(cliente.dados.jerkedbeef.TRASEIRO['1x30kg'].modo, 'kg');
-assert.strictEqual(cliente.dados.jerkedbeef.CUPIM['1x30kg'].valor, 36);
+assert.strictEqual(cliente.dados.jerkedbeef.TRASEIRO['6x5kg'].valor, 34.2);
+assert.strictEqual(cliente.dados.jerkedbeef.TRASEIRO['6x5kg'].modo, 'kg');
+assert.strictEqual(cliente.dados.jerkedbeef.TRASEIRO['1x30kg'], undefined);
+assert.strictEqual(cliente.dados.jerkedbeef.CUPIM['6x5kg'].valor, 36);
+assert.strictEqual(cliente.dados.jerkedbeef.CUPIM['1x30kg'], undefined);
 assert.strictEqual(cliente.dados.jerkedbeef.CUPIM['1kg'].valor, 40);
 assert.strictEqual(cliente.dados.jerkedbeef['PONTA DE AGULHA']['6x5kg'].valor, 31.2);
-assert.strictEqual(cliente.dados.jerkedbeef['PEITO/2PELOS']['1x30kg'].valor, 28.5);
+assert.strictEqual(cliente.dados.jerkedbeef['PEITO/2PELOS']['6x5kg'].valor, 28.5);
+assert.strictEqual(cliente.dados.jerkedbeef['PEITO/2PELOS']['1x30kg'], undefined);
 assert.strictEqual(cliente.dados.maxbeef.DIANTEIRO['6x5kg'].valor, 29);
-assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['1x30kg'].valor, 12.5);
+assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['6x5kg'].valor, 12.5);
+assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['1x30kg'], undefined);
 assert.ok(cliente.celulas >= 9);
 
 const semQuatroCasas = leitor.parsearPedidoCliente({
     lines: [linha('Charque Kg Dianteiro 10,00 44,50 445,00', 20)],
 });
-assert.strictEqual(semQuatroCasas.dados.jerkedbeef.DIANTEIRO['1x30kg'].valor, 44.5);
+assert.strictEqual(semQuatroCasas.dados.jerkedbeef.DIANTEIRO['6x5kg'].valor, 44.5);
+assert.strictEqual(semQuatroCasas.dados.jerkedbeef.DIANTEIRO['1x30kg'], undefined);
+
+const pedidoReal = leitor.parsearPedidoCliente({
+    lines: [
+        linha('Charque 1kg Dianteiro 4,000 44,5000 178,00', 20),
+        linha('Charque 1kg Ponta Agulha 3,000 36,5000 109,50', 40),
+        linha('Charque 1kg Traseiro L.P. 2,000 49,6000 99,20', 60),
+        linha('Charque 400g Dianteiro 250,000 18,0000 4.500,00', 80),
+        linha('Charque 400g Traseiro Jerked Beef 100,000 18,6400 1.864,00', 100),
+        linha('Charque 500g Traseiro L.P. 80,000 23,0500 1.844,00', 120),
+        linha('Charque Kg Cupim 10,000 44,8000 448,00', 140),
+        linha('Charque Kg Dianteiro 9,000 42,2000 379,80', 160),
+        linha('Charque Kg Traseiro 8,000 43,8000 350,40', 180),
+        linha('Jerked Beef Kg P.A 2x5 6,000 34,2000 205,20', 200),
+    ],
+});
+const real = pedidoReal.dados.jerkedbeef;
+assert.strictEqual(real.DIANTEIRO['1kg'].valor, 44.5);
+assert.strictEqual(real.DIANTEIRO['1kg'].modo, 'kg');
+assert.strictEqual(real['PONTA DE AGULHA']['1kg'].valor, 36.5);
+assert.strictEqual(real['LAGARTO PLANO']['1kg'].valor, 49.6);
+assert.strictEqual(real.DIANTEIRO['25x400g'].valor, 18);
+assert.strictEqual(real.DIANTEIRO['25x400g'].modo, 'pacote');
+assert.strictEqual(real.TRASEIRO['25x400g'].valor, 18.64);
+assert.strictEqual(real.TRASEIRO['25x400g'].modo, 'pacote');
+assert.strictEqual(real['LAGARTO PLANO']['20x500g'].valor, 23.05);
+assert.strictEqual(real['LAGARTO PLANO']['20x500g'].modo, 'pacote');
+assert.strictEqual(real.CUPIM['6x5kg'].valor, 44.8);
+assert.strictEqual(real.CUPIM['6x5kg'].modo, 'kg');
+assert.strictEqual(real.CUPIM['1x30kg'], undefined);
+assert.strictEqual(real.DIANTEIRO['6x5kg'].valor, 42.2);
+assert.strictEqual(real.DIANTEIRO['1x30kg'], undefined);
+assert.strictEqual(real.TRASEIRO['6x5kg'].valor, 43.8);
+assert.strictEqual(real.TRASEIRO['1x30kg'], undefined);
+assert.strictEqual(real['PONTA DE AGULHA']['6x5kg'].valor, 34.2);
+assert.strictEqual(real['PONTA DE AGULHA']['1x30kg'], undefined);
+
+const lidoComoL = leitor.parsearPedidoCliente({
+    lines: [linha('Charque lkg Cupim 1,000 41,0000 41,00', 20)],
+});
+assert.strictEqual(lidoComoL.dados.jerkedbeef.CUPIM['1kg'].valor, 41);
+assert.strictEqual(lidoComoL.dados.jerkedbeef.CUPIM['6x5kg'], undefined);
 
 assert.strictEqual(
     leitor.textoProgresso({ status: 'recognizing text', progress: 0.65 }),

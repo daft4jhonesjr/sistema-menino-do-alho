@@ -11,6 +11,7 @@ from services.precos_frinense import (
     extrair_nome_curto,
     limpar_nome_cliente,
     normalizar_data,
+    detectar_embalagem_texto,
     normalizar_leitura,
     preco_comparavel,
     sanitizar_para_salvar,
@@ -87,21 +88,22 @@ class TestPrecoFrinense(unittest.TestCase):
         }, 'cliente')
         self.assertEqual(leitura['cliente_nome'], 'JNS')
         dados = leitura['dados']
-        self.assertEqual(dados['jerkedbeef']['DIANTEIRO']['1x30kg']['valor'], 32.5)
-        self.assertEqual(dados['jerkedbeef']['DIANTEIRO']['1x30kg']['modo'], 'kg')
+        self.assertEqual(dados['jerkedbeef']['DIANTEIRO']['6x5kg']['valor'], 32.5)
+        self.assertEqual(dados['jerkedbeef']['DIANTEIRO']['6x5kg']['modo'], 'kg')
+        self.assertNotIn('1x30kg', dados['jerkedbeef']['DIANTEIRO'])
         pacote_400 = dados['jerkedbeef']['DIANTEIRO']['25x400g']
         self.assertEqual(pacote_400['valor'], 18)
         self.assertEqual(pacote_400['modo'], 'pacote')
         self.assertEqual(dados['jerkedbeef']['LAGARTO PLANO']['20x500g']['valor'], 23.05)
         self.assertEqual(dados['jerkedbeef']['LAGARTO PLANO']['20x500g']['modo'], 'pacote')
         self.assertNotIn('TRASEIRO', dados['jerkedbeef'])
-        self.assertEqual(dados['jerkedbeef']['CUPIM']['1x30kg']['valor'], 36)
+        self.assertEqual(dados['jerkedbeef']['CUPIM']['6x5kg']['valor'], 36)
+        self.assertNotIn('1x30kg', dados['jerkedbeef']['CUPIM'])
         self.assertEqual(dados['jerkedbeef']['PONTA DE AGULHA']['6x5kg']['valor'], 31.2)
         self.assertNotIn('1x30kg', dados['jerkedbeef']['PONTA DE AGULHA'])
         self.assertEqual(dados['jerkedbeef']['CUPIM']['1kg']['valor'], 40)
         self.assertEqual(dados['jerkedbeef']['LAGARTO PLANO']['6x5kg']['valor'], 30)
         self.assertEqual(dados['maxbeef']['DIANTEIRO']['6x5kg']['valor'], 29)
-        self.assertNotIn('6x5kg', dados['jerkedbeef'].get('DIANTEIRO', {}))
 
     def test_pacote_vira_preco_por_kg_e_a_diferenca_muda_de_sinal(self):
         self.assertAlmostEqual(
@@ -231,8 +233,52 @@ class TestPrecoFrinense(unittest.TestCase):
         leitor = (_RAIZ / 'static' / 'js' / 'leitor_precos_frinense.js').read_text(encoding='utf-8')
         self.assertIn('parsearTabelaFrinense', leitor)
         self.assertIn('parsearPedidoCliente', leitor)
-        self.assertIn("Tesseract.recognize", leitor)
+        self.assertIn('Tesseract.recognize', leitor)
         self.assertIn("'por'", leitor)
+        self.assertIn('= 2x5', pagina)
+        self.assertIn('data-emb="{{ emb.id }}"', pagina)
+
+    def test_kg_isolado_do_cliente_vai_para_6x5_e_a_frinense_nao(self):
+        self.assertEqual(detectar_embalagem_texto('Charque Kg Dianteiro'), '1x30kg')
+        self.assertEqual(
+            detectar_embalagem_texto('Charque Kg Dianteiro', pedido_cliente=True),
+            '6x5kg',
+        )
+        self.assertEqual(
+            detectar_embalagem_texto('Charque lkg Dianteiro', pedido_cliente=True),
+            '1kg',
+        )
+        leitura = normalizar_leitura({
+            'itens': [
+                {'descricao': 'Charque 1kg Dianteiro', 'bruto_unit': '44,5000'},
+                {'descricao': 'Charque 1kg Ponta de Agulha', 'bruto_unit': '36,5000'},
+                {'descricao': 'Charque 1kg Traseiro L.P.', 'bruto_unit': '49,6000'},
+                {'descricao': 'Charque 400g Dianteiro', 'bruto_unit': '18,0000'},
+                {'descricao': 'Charque 400g Traseiro Jerked Beef', 'bruto_unit': '18,6400'},
+                {'descricao': 'Charque 500g Traseiro L.P.', 'bruto_unit': '23,0500'},
+                {'descricao': 'Charque Kg Cupim', 'bruto_unit': '44,8000'},
+                {'descricao': 'Charque Kg Dianteiro', 'bruto_unit': '42,2000'},
+                {'descricao': 'Charque Kg Traseiro', 'bruto_unit': '43,8000'},
+                {'descricao': 'Jerked Beef Kg P.A 2x5', 'bruto_unit': '34,2000'},
+            ],
+        }, 'cliente')
+        dados = leitura['dados']['jerkedbeef']
+        self.assertEqual(dados['DIANTEIRO']['1kg']['valor'], 44.5)
+        self.assertEqual(dados['PONTA DE AGULHA']['1kg']['valor'], 36.5)
+        self.assertEqual(dados['LAGARTO PLANO']['1kg']['valor'], 49.6)
+        self.assertEqual(dados['DIANTEIRO']['25x400g']['valor'], 18)
+        self.assertEqual(dados['DIANTEIRO']['25x400g']['modo'], 'pacote')
+        self.assertEqual(dados['TRASEIRO']['25x400g']['valor'], 18.64)
+        self.assertEqual(dados['LAGARTO PLANO']['20x500g']['valor'], 23.05)
+        self.assertEqual(dados['LAGARTO PLANO']['20x500g']['modo'], 'pacote')
+        self.assertEqual(dados['CUPIM']['6x5kg']['valor'], 44.8)
+        self.assertNotIn('1x30kg', dados['CUPIM'])
+        self.assertEqual(dados['DIANTEIRO']['6x5kg']['valor'], 42.2)
+        self.assertNotIn('1x30kg', dados['DIANTEIRO'])
+        self.assertEqual(dados['TRASEIRO']['6x5kg']['valor'], 43.8)
+        self.assertNotIn('1x30kg', dados['TRASEIRO'])
+        self.assertEqual(dados['PONTA DE AGULHA']['6x5kg']['valor'], 34.2)
+        self.assertNotIn('1x30kg', dados['PONTA DE AGULHA'])
 
 
 if __name__ == '__main__':

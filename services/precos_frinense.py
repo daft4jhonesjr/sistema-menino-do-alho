@@ -229,11 +229,12 @@ def canon_corte(valor):
     return None
 
 
-def detectar_embalagem_texto(texto):
+def detectar_embalagem_texto(texto, pedido_cliente=False):
     """Embalagem citada numa descrição livre (pedido ou apelido de coluna).
 
-    400g e 500g vêm antes. 2x5, 6x5 e 5kg viram 6x5kg. ``Charque Kg`` sem
-    essa gramagem é a peça de 30 kg; ``1kg`` explícito fica na coluna 1kg.
+    400g e 500g vêm antes de qualquer ``kg``. No pedido do cliente, ``2x5``,
+    ``6x5``, ``5kg`` e o ``Kg`` isolado (``Charque Kg ...``) vão para ``6x5kg``.
+    Fora do pedido, ``Charque Kg`` sem gramagem continua a peça de 30 kg.
     """
     t = norm(texto)
     c = _compactar(t)
@@ -243,6 +244,18 @@ def detectar_embalagem_texto(texto):
         return '25x400g'
     if '500' in c and 'G' in c and 'KG' not in c:
         return '20x500g'
+    if pedido_cliente:
+        if '3X10' in c or re.search(r'\b10\s*KG\b', t):
+            return '3x10kg'
+        if '1X30' in c or re.search(r'\b30\s*KG\b', t):
+            return '1x30kg'
+        if re.search(r'(?:^|\s)[1IL]\s*KG\b', t):
+            return '1kg'
+        if '6X5' in c or '2X5' in c or re.search(r'\b5\s*KG\b', t):
+            return '6x5kg'
+        if re.search(r'\bKG\b', t):
+            return '6x5kg'
+        return None
     if '6X5' in c or '2X5' in c or re.search(r'(?<!\d)5\s*KG\b', t):
         return '6x5kg'
     if '3X10' in c:
@@ -427,7 +440,7 @@ def gravar(destino, secao_hint, corte, emb, cel, texto, tipo, modo_extra=''):
     return True
 
 
-def mapear_descricao(texto):
+def mapear_descricao(texto, pedido_cliente=False):
     """Linha de pedido → (seção, corte, embalagem) ou None."""
     bruto = str(texto or '').strip()
     if not bruto:
@@ -436,7 +449,7 @@ def mapear_descricao(texto):
     corte = 'ROJÃO 2X5KG' if 'ROJAO' in t else canon_corte(t)
     if not corte:
         return None
-    emb = detectar_embalagem_texto(t)
+    emb = detectar_embalagem_texto(t, pedido_cliente=pedido_cliente)
     secao_hint = ''
     if corte == 'ROJÃO 2X5KG' or _texto_maxbeef(t):
         secao_hint = 'maxbeef'
@@ -516,7 +529,7 @@ def aplicar_item(destino, item, secao_hint, tipo):
         if gravou_coluna:
             return
 
-    mapeado = mapear_descricao(texto)
+    mapeado = mapear_descricao(texto, pedido_cliente=(tipo == 'cliente'))
     corte = corte_explicito or (mapeado[1] if mapeado else None)
     emb = canon_embalagem(emb_bruto) if emb_bruto else None
     if emb is None and mapeado:

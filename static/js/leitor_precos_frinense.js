@@ -533,11 +533,11 @@
         var s = norm(texto);
         if (/400\s*G\b/.test(s)) return '25x400g';
         if (/500\s*G\b/.test(s)) return '20x500g';
-        if (/2\s*X\s*5|6\s*X\s*5|(?<!\d)5\s*KG\b/.test(s)) return '6x5kg';
-        if (/3\s*X\s*10/.test(s)) return '3x10kg';
-        if (/1\s*X\s*30/.test(s)) return '1x30kg';
-        if (/\b1\s*KG\b/.test(s)) return '1kg';
-        if (/\bKG\b/.test(s)) return '1x30kg';
+        if (/3\s*X\s*10|\b10\s*KG\b/.test(s)) return '3x10kg';
+        if (/1\s*X\s*30|\b30\s*KG\b/.test(s)) return '1x30kg';
+        if (/(?:^|\s)[1IL]\s*KG\b/.test(s)) return '1kg';
+        if (/2\s*X\s*5|6\s*X\s*5|\b5\s*KG\b/.test(s)) return '6x5kg';
+        if (/\bKG\b/.test(s)) return '6x5kg';
         return '1x30kg';
     }
 
