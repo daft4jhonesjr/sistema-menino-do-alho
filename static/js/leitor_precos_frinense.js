@@ -471,6 +471,18 @@
                 }
             }
         }
+        var corteEspelho;
+        var blocoJerked = dados.jerkedbeef;
+        if (blocoJerked) {
+            for (corteEspelho in blocoJerked) {
+                if (!Object.prototype.hasOwnProperty.call(blocoJerked, corteEspelho)) continue;
+                var pacotesCorte = (EMBALAGENS.jerkedbeef || {})[corteEspelho] || [];
+                if (pacotesCorte.indexOf('20x500g') < 0 || pacotesCorte.indexOf('1kg') < 0) continue;
+                var preco500 = blocoJerked[corteEspelho]['20x500g'];
+                if (preco500 == null || !(preco500 > 0)) continue;
+                blocoJerked[corteEspelho]['1kg'] = preco500;
+            }
+        }
         var celulas = 0;
         var secaoId;
         for (secaoId in dados) {

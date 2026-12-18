@@ -7,6 +7,7 @@ from pathlib import Path
 
 from services.precos_frinense import (
     diferenca_reais,
+    espelhar_1kg_frinense,
     extrair_nome_curto,
     limpar_nome_cliente,
     normalizar_data,
@@ -132,6 +133,33 @@ class TestPrecoFrinense(unittest.TestCase):
             -5,
         )
 
+    def test_1kg_frinense_copia_20x500g_e_o_cliente_fica_independente(self):
+        dados = espelhar_1kg_frinense({
+            'jerkedbeef': {
+                'PONTA DE AGULHA': {'20x500g': 36.7},
+                'DIANTEIRO': {'20x500g': 30, '1kg': 40},
+                'CUPIM': {'20x500g': '0,00'},
+                'COXÃO PALETA': {'1x30kg': 27},
+            },
+            'maxbeef': {'PEITO': {'1x30kg': 26}},
+        })
+        self.assertEqual(dados['jerkedbeef']['PONTA DE AGULHA']['1kg'], 36.7)
+        self.assertEqual(dados['jerkedbeef']['DIANTEIRO']['1kg'], 40)
+        self.assertNotIn('1kg', dados['jerkedbeef']['CUPIM'])
+        self.assertNotIn('1kg', dados['jerkedbeef']['COXÃO PALETA'])
+        self.assertNotIn('1kg', dados['maxbeef']['PEITO'])
+        cliente = sanitizar_para_salvar({
+            'jerkedbeef': {
+                'PONTA DE AGULHA': {'20x500g': {'valor': 23.05, 'modo': 'pacote'}},
+            },
+        }, 'cliente')
+        self.assertNotIn('1kg', cliente['jerkedbeef']['PONTA DE AGULHA'])
+        salvo = sanitizar_para_salvar({
+            'jerkedbeef': {'PONTA DE AGULHA': {'20x500g': 36.7, '1kg': 36.7}},
+        }, 'frinense')
+        self.assertEqual(salvo['jerkedbeef']['PONTA DE AGULHA']['1kg'], 36.7)
+        self.assertEqual(salvo['jerkedbeef']['PONTA DE AGULHA']['20x500g'], 36.7)
+
     def test_salvamento_preserva_modo_kg_e_remove_lixo(self):
         limpo = sanitizar_para_salvar({
             'jerkedbeef': {
@@ -179,6 +207,7 @@ class TestPrecoFrinense(unittest.TestCase):
         rotas = (_RAIZ / 'routes' / 'configuracoes.py').read_text(encoding='utf-8')
         self.assertIn("/configuracoes/precos-frinense", rotas)
         self.assertIn("/api/precos-frinense/salvar", rotas)
+        self.assertIn('espelhar_1kg_frinense', rotas)
         self.assertNotIn("/api/precos-frinense/ler-imagem", rotas)
         self.assertNotIn('GEMINI_API_KEY', rotas)
         self.assertNotIn('OPENAI_API_KEY', rotas)

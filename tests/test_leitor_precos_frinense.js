@@ -72,6 +72,17 @@ assert.strictEqual(
     32.5
 );
 
+const ponta500 = {
+    words: [
+        palavra('20x500g', 220, 40),
+        palavra('PONTA DE AGULHA', 10, 110, 150),
+        palavra('36,70', 220, 110),
+    ],
+};
+const pontaLida = leitor.parsearTabelaFrinense(ponta500);
+assert.strictEqual(pontaLida.dados.jerkedbeef['PONTA DE AGULHA']['20x500g'], 36.7);
+assert.strictEqual(pontaLida.dados.jerkedbeef['PONTA DE AGULHA']['1kg'], 36.7);
+
 const pedido = {
     text: 'Empresa: 001 Jns Comercio De Produtos Alimenticios Ltda',
     lines: [
@@ -93,6 +104,7 @@ assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['25x400g'].valor, 18);
 assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['25x400g'].modo, 'pacote');
 assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['20x500g'].valor, 23.05);
 assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['20x500g'].modo, 'pacote');
+assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['1kg'], undefined);
 assert.strictEqual(cliente.dados.jerkedbeef.TRASEIRO['1x30kg'].valor, 34.2);
 assert.strictEqual(cliente.dados.jerkedbeef.TRASEIRO['1x30kg'].modo, 'kg');
 assert.strictEqual(cliente.dados.jerkedbeef.CUPIM['1x30kg'].valor, 36);

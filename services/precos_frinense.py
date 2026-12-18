@@ -713,6 +713,31 @@ def sanitizar_para_salvar(bruto, tipo):
     return normalizar_leitura(bruto, tipo)['dados']
 
 
+def espelhar_1kg_frinense(dados):
+    """Na Frinense, o 1kg vazio recebe o 20x500g do mesmo corte.
+
+    Um 1kg já preenchido permanece. A matriz do cliente não passa por aqui.
+    """
+    if not isinstance(dados, dict):
+        return {}
+    jerked = dados.get('jerkedbeef')
+    if not isinstance(jerked, dict):
+        return dados
+    for (secao, corte), embs in INDICE.items():
+        if secao != 'jerkedbeef' or '20x500g' not in embs or '1kg' not in embs:
+            continue
+        linha = jerked.get(corte)
+        if not isinstance(linha, dict):
+            continue
+        origem = parse_preco(linha.get('20x500g'))
+        if origem is None:
+            continue
+        if parse_preco(linha.get('1kg')) is not None:
+            continue
+        linha['1kg'] = origem
+    return dados
+
+
 def preco_comparavel(celula, embalagem):
     """Preço do cliente em R$/kg. Pacote de 400g divide por 0,4; 500g por 0,5.
 

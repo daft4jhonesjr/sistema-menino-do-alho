@@ -151,6 +151,60 @@
         return null;
     }
 
+    function campoFrinenseVazio(input) {
+        if (!input) return true;
+        var bruto = String(input.value || '').trim().replace(/\s/g, '');
+        if (!bruto || bruto === '0' || bruto === '0,0' || bruto === '0,00' || bruto === '0.0' || bruto === '0.00') {
+            return true;
+        }
+        return parsePreco(bruto) == null;
+    }
+
+    function espelhar1kgDaLinha(tr500, destacarCampo) {
+        if (!tr500 || tr500.getAttribute('data-secao') !== 'jerkedbeef') return;
+        if (tr500.getAttribute('data-emb') !== '20x500g') return;
+        var tr1 = acharLinha('jerkedbeef', tr500.getAttribute('data-corte'), '1kg');
+        if (!tr1) return;
+        var origem = tr500.querySelector('[data-lado="frinense"]');
+        var destino = tr1.querySelector('[data-lado="frinense"]');
+        if (!origem || !destino) return;
+        destino.value = origem.value;
+        if (destacarCampo && parsePreco(destino.value) != null) {
+            destacar(destino, 'pf-flash-frinense');
+        }
+        atualizarLinha(tr1);
+    }
+
+    function sincronizar1kgFormatado(tr500) {
+        if (!tr500 || tr500.getAttribute('data-secao') !== 'jerkedbeef') return;
+        if (tr500.getAttribute('data-emb') !== '20x500g') return;
+        var tr1 = acharLinha('jerkedbeef', tr500.getAttribute('data-corte'), '1kg');
+        if (!tr1) return;
+        var origem = tr500.querySelector('[data-lado="frinense"]');
+        var destino = tr1.querySelector('[data-lado="frinense"]');
+        if (!origem || !destino) return;
+        var origemNum = parsePreco(origem.value);
+        var destinoNum = parsePreco(destino.value);
+        if (!campoFrinenseVazio(destino) && origemNum !== destinoNum) return;
+        destino.value = origem.value;
+        atualizarLinha(tr1);
+    }
+
+    function espelhar1kgAoCarregar() {
+        var linhas = document.querySelectorAll('tr[data-secao="jerkedbeef"][data-emb="20x500g"]');
+        var i;
+        for (i = 0; i < linhas.length; i++) {
+            var tr1 = acharLinha('jerkedbeef', linhas[i].getAttribute('data-corte'), '1kg');
+            if (!tr1) continue;
+            var origem = linhas[i].querySelector('[data-lado="frinense"]');
+            var destino = tr1.querySelector('[data-lado="frinense"]');
+            if (!origem || !destino || parsePreco(origem.value) == null) continue;
+            if (!campoFrinenseVazio(destino)) continue;
+            destino.value = origem.value;
+            atualizarLinha(tr1);
+        }
+    }
+
     function atualizarLinha(tr) {
         var emb = tr.getAttribute('data-emb');
         var friInput = tr.querySelector('[data-lado="frinense"]');
@@ -408,6 +462,7 @@
         for (var i = 0; i < boxes.length; i++) pintarModo(boxes[i]);
         preencherLado('frinense', boot.dados_frinense || {}, false);
         preencherLado('cliente', boot.dados_cliente || {}, false);
+        espelhar1kgAoCarregar();
         recalcularTudo();
 
         var form = document.getElementById('form-precos-frinense');
@@ -433,6 +488,11 @@
             tabelas.addEventListener('input', function (ev) {
                 var tr = ev.target.closest ? ev.target.closest('tr[data-secao]') : null;
                 if (tr) atualizarLinha(tr);
+                espelhar1kgDaLinha(tr && ev.target.getAttribute('data-lado') === 'frinense' ? tr : null, false);
+            });
+            tabelas.addEventListener('change', function (ev) {
+                var tr = ev.target.closest ? ev.target.closest('tr[data-secao]') : null;
+                espelhar1kgDaLinha(tr && ev.target.getAttribute('data-lado') === 'frinense' ? tr : null, false);
             });
             tabelas.addEventListener('focusout', function (ev) {
                 var alvo = ev.target;
@@ -443,6 +503,7 @@
                 if (n != null) alvo.value = fmtNumero(n);
                 var tr = alvo.closest ? alvo.closest('tr[data-secao]') : null;
                 if (tr) atualizarLinha(tr);
+                if (lado === 'frinense') sincronizar1kgFormatado(tr);
             });
         }
 

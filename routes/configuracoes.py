@@ -25,6 +25,7 @@ from services.config_helpers import registrar_log
 from services.db_utils import _safe_db_commit, empresa_id_atual, query_tenant
 from services.precos_frinense import (
     carregar_matriz,
+    espelhar_1kg_frinense,
     limpar_nome_cliente,
     normalizar_data,
     sanitizar_para_salvar,
@@ -94,10 +95,10 @@ def _descricao_log_salvou(data_tabela, cliente_nome):
 @tenant_required
 def precos_frinense():
     registro = _buscar_registro()
-    dados_f = sanitizar_para_salvar(
+    dados_f = espelhar_1kg_frinense(sanitizar_para_salvar(
         carregar_matriz(registro.dados_frinense) if registro else {},
         'frinense',
-    )
+    ))
     dados_c = sanitizar_para_salvar(
         carregar_matriz(registro.dados_cliente) if registro else {},
         'cliente',
