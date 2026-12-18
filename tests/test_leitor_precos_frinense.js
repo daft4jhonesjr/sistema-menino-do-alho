@@ -205,6 +205,92 @@ assert.strictEqual(maior.DIANTEIRO['1x30kg'].valor, 30);
 const quatroMil = lerLinha('Charque 4500 Dianteiro 1,000 30,0000 30,00');
 assert.strictEqual(quatroMil.DIANTEIRO['20x500g'], undefined);
 
+const pedidoBruto = leitor.parsearPedidoCliente({
+    lines: [
+        linha('Charque 1kg Dianteiro 10,000 44,5000 445,00', 20),
+        linha('Charque 1kg Ponta Agulha 10,000 36,5000 365,00', 40),
+        linha('Charque 1kg Traseiro L.P. 10,000 49,6000 496,00', 60),
+        linha('Charque 400g Dianteiro 250,000 18,0000 4.500,00', 80),
+        linha('Charque 400g Traseiro Jerked Beef 75,000 18,6400 1.398,00', 100),
+        linha('Charque 500g Traseiro L.P. 160,000 23,0500 3.688,00', 120),
+        linha('Charque Kg Dianteiro 200,000 42,2000 8.440,00', 140),
+        linha('Charque Kg Cupim 50,000 44,8000 2.240,00', 160),
+        linha('Charque Kg Traseiro 40,000 43,8000 1.752,00', 180),
+        linha('Jerked Beef Kg P.A 2x5 50,000 34,2000 1.710,00', 200),
+    ],
+});
+const bruto = pedidoBruto.dados.jerkedbeef;
+assert.strictEqual(bruto.DIANTEIRO['1kg'].valor, 44.5);
+assert.notStrictEqual(bruto.DIANTEIRO['1kg'].valor, 10);
+assert.strictEqual(bruto['PONTA DE AGULHA']['1kg'].valor, 36.5);
+assert.strictEqual(bruto['LAGARTO PLANO']['1kg'].valor, 49.6);
+assert.strictEqual(bruto.DIANTEIRO['25x400g'].valor, 18);
+assert.strictEqual(bruto.TRASEIRO['25x400g'].valor, 18.64);
+assert.strictEqual(bruto['LAGARTO PLANO']['20x500g'].valor, 23.05);
+assert.strictEqual(bruto.DIANTEIRO['6x5kg'].valor, 42.2);
+assert.strictEqual(bruto.CUPIM['6x5kg'].valor, 44.8);
+assert.strictEqual(bruto.TRASEIRO['6x5kg'].valor, 43.8);
+assert.strictEqual(bruto['PONTA DE AGULHA']['6x5kg'].valor, 34.2);
+
+const semTotal = lerLinha('Charque 1kg Dianteiro 10,000 44,50');
+assert.strictEqual(semTotal.DIANTEIRO['1kg'].valor, 44.5);
+const soTotal = leitor.parsearPedidoCliente({
+    lines: [linha('Charque 1kg Ponta Agulha 10,000 365,00', 20)],
+});
+assert.strictEqual(soTotal.dados.jerkedbeef, undefined);
+
+function linhaComPalavras(y, itens) {
+    return {
+        text: itens.map(function (item) { return item[0]; }).join(' '),
+        bbox: { x0: 0, y0: y, x1: 800, y1: y + 16 },
+        words: itens.map(function (item) { return palavra(item[0], item[1], y, item[2] || 48); }),
+    };
+}
+const porColuna = leitor.parsearPedidoCliente({
+    lines: [
+        linhaComPalavras(8, [['Quant', 260], ['Bruto', 360], ['Unit', 420], ['Bruto', 540], ['Total', 600]]),
+        linhaComPalavras(50, [
+            ['Charque', 10, 60], ['1kg', 80], ['Dianteiro', 130, 80],
+            ['10,000', 250], ['44,50', 400], ['445,00', 560],
+        ]),
+        linhaComPalavras(90, [
+            ['Charque', 10, 60], ['1kg', 80], ['Ponta', 140], ['Agulha', 190],
+            ['10,000', 250], ['36,50', 400],
+        ]),
+    ],
+});
+assert.strictEqual(porColuna.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 44.5);
+assert.strictEqual(porColuna.dados.jerkedbeef['PONTA DE AGULHA']['1kg'].valor, 36.5);
+
+const ruidoOcr = leitor.parsearPedidoCliente({
+    lines: [{
+        text: 'Charque 1kg Cupim',
+        bbox: { x0: 0, y0: 40, x1: 700, y1: 56 },
+        words: [
+            palavra('Charque', 10, 40, 60),
+            palavra('1kg', 80, 40),
+            palavra('Cupim', 130, 40),
+            palavra('10,000', 250, 40),
+            palavra('44, 5000', 400, 40, 60),
+            palavra('445,00', 560, 40),
+        ],
+    }, {
+        text: 'Charque 1kg Dianteiro',
+        bbox: { x0: 0, y0: 80, x1: 700, y1: 96 },
+        words: [
+            palavra('Charque', 10, 80, 60),
+            palavra('1kg', 80, 80),
+            palavra('Dianteiro', 130, 80, 80),
+            palavra('10,000', 250, 80),
+            palavra('44,5OOO', 400, 80, 60),
+            palavra('445,00', 560, 80),
+        ],
+    }],
+});
+assert.strictEqual(ruidoOcr.dados.jerkedbeef.CUPIM['1kg'].valor, 44.5);
+assert.strictEqual(ruidoOcr.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 44.5);
+assert.strictEqual(ruidoOcr.dados.jerkedbeef.CUPIM['20x500g'], undefined);
+
 assert.strictEqual(
     leitor.textoProgresso({ status: 'recognizing text', progress: 0.65 }),
     'Lendo imagem... 65%'

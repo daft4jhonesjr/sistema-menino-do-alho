@@ -618,23 +618,13 @@
         return false;
     }
 
-    function registrarLinhaCliente(descricao, dest, emb, valor) {
-        if (typeof console === 'undefined' || !console.debug) return;
-        console.debug('pedido cliente', {
-            descricaoIsolada: descricao,
-            corte: dest ? dest.corte : null,
-            embalagem: emb || null,
-            brutoUnit: valor,
-            inputEncontrado: !!(dest && emb && clienteNoDom(dest.secao, dest.corte, emb))
-        });
-    }
-
     function tokenNumerico(texto) {
         var s = limparToken(texto);
         if (!s || /[A-Za-z]/.test(s)) return null;
         var mil = s.match(/^(\d{1,3}(?:\.\d{3})+),(\d{2,4})$/);
         if (mil) {
             return {
+                raw: s,
                 valor: arredondar2(parseFloat(mil[1].replace(/\./g, '') + '.' + mil[2])),
                 casas: mil[2].length
             };
@@ -642,6 +632,7 @@
         var virgula = s.match(/^(\d{1,4}),(\d{2,4})$/);
         if (virgula) {
             return {
+                raw: s,
                 valor: arredondar2(parseFloat(virgula[1] + '.' + virgula[2])),
                 casas: virgula[2].length
             };
@@ -649,6 +640,7 @@
         var ponto = s.match(/^(\d{1,4})\.(\d{4})$/);
         if (ponto) {
             return {
+                raw: s,
                 valor: arredondar2(parseFloat(ponto[1] + '.' + ponto[2])),
                 casas: 4
             };
@@ -656,6 +648,7 @@
         var ponto2 = s.match(/^(\d{1,3})\.(\d{2})$/);
         if (ponto2) {
             return {
+                raw: s,
                 valor: arredondar2(parseFloat(ponto2[1] + '.' + ponto2[2])),
                 casas: 2
             };
@@ -663,32 +656,233 @@
         return null;
     }
 
-    function numerosDaLinha(linha) {
+    function empurrarToken(tokens, texto, xCenter) {
+        var n = tokenNumerico(texto);
+        if (!n || !(n.valor > 0) || n.valor > 999999) return false;
+        tokens.push({
+            raw: n.raw,
+            valor: n.valor,
+            casas: n.casas,
+            xCenter: xCenter == null ? null : xCenter
+        });
+        return true;
+    }
+
+    function tokensNumericos(linha) {
         var tokens = [];
-        var palavras = linha.words || [];
+        var palavras = (linha.words || []).filter(function (p) { return p && p.text && p.bbox; });
         var i;
-        for (i = 0; i < palavras.length; i++) {
-            var n = tokenNumerico(palavras[i].text);
-            if (n && n.valor > 0 && n.valor <= 999999) tokens.push(n);
+        if (palavras.length) {
+            palavras = palavras.slice().sort(function (a, b) { return a.bbox.x0 - b.bbox.x0; });
+            for (i = 0; i < palavras.length; i++) {
+                var atual = palavras[i];
+                var proxima = palavras[i + 1];
+                var junto = null;
+                if (proxima && /[.,]$/.test(limparToken(atual.text)) && /^[0-9oOlI]{2,4}$/.test(limparToken(proxima.text))) {
+                    junto = limparToken(atual.text) + limparToken(proxima.text);
+                }
+                if (junto && empurrarToken(tokens, junto, (centroX(atual) + centroX(proxima)) / 2)) {
+                    i += 1;
+                    continue;
+                }
+                empurrarToken(tokens, atual.text, centroX(atual));
+            }
         }
-        if (tokens.length) return tokens;
-        var re = /\d{1,3}(?:\.\d{3})+,\d{2,4}|\d{1,4}[.,]\d{2,4}/g;
-        var m;
-        var texto = linha.text || '';
-        while ((m = re.exec(texto))) {
-            n = tokenNumerico(m[0]);
-            if (n && n.valor > 0 && n.valor <= 999999) tokens.push(n);
+        if (!tokens.length) {
+            var re = /\d{1,3}(?:\.\d{3})+,\d{2,4}|\d{1,4}[.,]\s*\d{2,4}|[0-9oOlI]{1,4}[.,]\s*[0-9oOlI]{2,4}/g;
+            var m;
+            var texto = linha.text || '';
+            while ((m = re.exec(texto))) empurrarToken(tokens, m[0], null);
+        }
+        if (tokens.length && tokens.every(function (t) { return t.xCenter != null; })) {
+            tokens.sort(function (a, b) { return a.xCenter - b.xCenter; });
         }
         return tokens;
     }
 
-    function brutoUnit(numeros) {
-        if (!numeros.length) return null;
-        var quatro = numeros.filter(function (n) { return n.casas === 4; });
-        if (quatro.length === 1) return quatro[0].valor;
-        if (quatro.length > 1) return quatro[quatro.length - 2].valor;
-        if (numeros.length >= 2) return numeros[numeros.length - 2].valor;
-        return numeros[0].valor;
+    function palavrasDoPedido(linhas) {
+        var saida = [];
+        var i, j;
+        for (i = 0; i < linhas.length; i++) {
+            var palavras = (linhas[i].words || []).filter(function (p) { return p && p.text && p.bbox; });
+            for (j = 0; j < palavras.length; j++) saida.push(palavras[j]);
+        }
+        return saida;
+    }
+
+    function caixaPalavra(palavra) {
+        return {
+            x0: palavra.bbox.x0,
+            x1: palavra.bbox.x1,
+            xCenter: centroX(palavra),
+            y: centroY(palavra)
+        };
+    }
+
+    function mapearFaixaBrutoUnit(linhas) {
+        var palavras = palavrasDoPedido(linhas);
+        if (!palavras.length) return null;
+        var grupos = [];
+        var i, j;
+        palavras.sort(function (a, b) { return centroY(a) - centroY(b) || a.bbox.x0 - b.bbox.x0; });
+        for (i = 0; i < palavras.length; i++) {
+            var y = centroY(palavras[i]);
+            var grupo = grupos.length ? grupos[grupos.length - 1] : null;
+            if (!grupo || Math.abs(y - grupo.y) > TOLERANCIA_Y) {
+                grupo = { y: y, palavras: [] };
+                grupos.push(grupo);
+            }
+            grupo.palavras.push(palavras[i]);
+        }
+        for (i = 0; i < grupos.length; i++) {
+            var faixa = faixaDoGrupo(grupos[i].palavras);
+            if (faixa) return faixa;
+        }
+        return null;
+    }
+
+    function faixaDoGrupo(palavras) {
+        var quant = null;
+        var unit = null;
+        var total = null;
+        var i, j;
+        for (i = 0; i < palavras.length; i++) {
+            var nome = norm(palavras[i].text);
+            if (!quant && (nome === 'QUANT' || nome === 'QTD' || nome.indexOf('QUANT') === 0)) {
+                quant = caixaPalavra(palavras[i]);
+            }
+        }
+        for (i = 0; i < palavras.length; i++) {
+            var rotulo = norm(palavras[i].text);
+            if (rotulo !== 'UNIT' && rotulo !== 'UNITARIO' && rotulo.indexOf('UNIT') !== 0) continue;
+            var bruto = null;
+            var distancia = Infinity;
+            for (j = 0; j < palavras.length; j++) {
+                if (norm(palavras[j].text) !== 'BRUTO') continue;
+                if (palavras[j].bbox.x1 > palavras[i].bbox.x0 + 12) continue;
+                var d = palavras[i].bbox.x0 - palavras[j].bbox.x1;
+                if (d < distancia) {
+                    distancia = d;
+                    bruto = palavras[j];
+                }
+            }
+            var x0 = bruto ? bruto.bbox.x0 : palavras[i].bbox.x0;
+            var x1 = palavras[i].bbox.x1;
+            unit = { x0: x0, x1: x1, xCenter: (x0 + x1) / 2 };
+        }
+        for (i = 0; i < palavras.length; i++) {
+            var totalNome = norm(palavras[i].text);
+            if (totalNome !== 'TOTAL' && totalNome.indexOf('TOTAL') !== 0) continue;
+            if (unit && palavras[i].bbox.x0 < unit.xCenter) continue;
+            total = caixaPalavra(palavras[i]);
+        }
+        if (!quant || !unit || !total) return null;
+        if (!(quant.xCenter < unit.xCenter && unit.xCenter < total.xCenter)) return null;
+        return {
+            esquerdo: (quant.xCenter + unit.xCenter) / 2,
+            direito: (unit.xCenter + total.xCenter) / 2
+        };
+    }
+
+    function proximoDe(obtido, esperado) {
+        var base = Math.max(Math.abs(esperado), 1);
+        return Math.abs(obtido - esperado) <= base * 0.02;
+    }
+
+    function precoDeUnitario(token) {
+        return !!(token && token.casas !== 3 && token.valor > 0 && token.valor <= 999.99);
+    }
+
+    function provaMatematica(tokens) {
+        var melhor = null;
+        var i, j, k;
+        for (i = 0; i < tokens.length; i++) {
+            for (j = 0; j < tokens.length; j++) {
+                if (i === j || !precoDeUnitario(tokens[j])) continue;
+                for (k = 0; k < tokens.length; k++) {
+                    if (k === i || k === j) continue;
+                    var a = tokens[i];
+                    var b = tokens[j];
+                    var c = tokens[k];
+                    if (!proximoDe(a.valor * b.valor, c.valor)) continue;
+                    var score = 0;
+                    if (b.casas === 4) score += 4;
+                    if (a.casas === 3) score += 2;
+                    if (Math.min(a.valor, c.valor) < b.valor && b.valor < Math.max(a.valor, c.valor)) score += 2;
+                    if (b.valor < c.valor) score += 1;
+                    if (!melhor || score > melhor.score) melhor = { token: b, score: score };
+                }
+            }
+        }
+        return melhor ? melhor.token : null;
+    }
+
+    function tokenNaColuna(tokens, faixa) {
+        if (!faixa) return null;
+        var dentro = [];
+        var i;
+        for (i = 0; i < tokens.length; i++) {
+            var t = tokens[i];
+            if (t.xCenter == null) continue;
+            if (t.xCenter < faixa.esquerdo || t.xCenter > faixa.direito) continue;
+            if (!precoDeUnitario(t)) continue;
+            dentro.push(t);
+        }
+        if (!dentro.length) return null;
+        var quatro = dentro.filter(function (t) { return t.casas === 4; });
+        return (quatro.length ? quatro : dentro)[ (quatro.length ? quatro : dentro).length - 1 ];
+    }
+
+    function multiploIncompativel(quant, candidato) {
+        if (!(quant > 0) || !(candidato >= 100)) return false;
+        var razao = candidato / quant;
+        return razao >= 8 && razao <= 200;
+    }
+
+    function escolherBrutoUnit(tokens, faixa) {
+        var porColuna = tokenNaColuna(tokens, faixa);
+        var prova = provaMatematica(tokens);
+        if (porColuna) {
+            if (prova && !proximoDe(prova.valor, porColuna.valor)) {
+                return { token: prova, metodo: 'matematica', recusouQuant: false };
+            }
+            return { token: porColuna, metodo: 'coluna_x', recusouQuant: false };
+        }
+        if (prova) return { token: prova, metodo: 'matematica', recusouQuant: false };
+        var quatro = tokens.filter(function (t) { return t.casas === 4 && precoDeUnitario(t); });
+        if (quatro.length === 1) return { token: quatro[0], metodo: '4_casas', recusouQuant: false };
+        if (quatro.length > 1) return { token: quatro[quatro.length - 2], metodo: '4_casas', recusouQuant: false };
+        if (tokens.length >= 3) {
+            var penultimo = tokens[tokens.length - 2];
+            if (precoDeUnitario(penultimo)) return { token: penultimo, metodo: 'fallback', recusouQuant: false };
+        }
+        if (tokens.length === 2) {
+            var primeiro = tokens[0];
+            var segundo = tokens[1];
+            var primeiroEhQuant = primeiro.casas === 3 || (faixa && primeiro.xCenter != null && primeiro.xCenter < faixa.esquerdo);
+            if (primeiroEhQuant) {
+                var aceita = precoDeUnitario(segundo) && (
+                    segundo.casas === 4 || !multiploIncompativel(primeiro.valor, segundo.valor)
+                );
+                if (aceita) return { token: segundo, metodo: 'fallback', recusouQuant: false };
+                return { token: null, metodo: null, recusouQuant: true };
+            }
+        }
+        return { token: null, metodo: null, recusouQuant: false };
+    }
+
+    function resumoTokens(tokens) {
+        return tokens.map(function (t) {
+            return { raw: t.raw, casasDecimais: t.casas, xCenter: t.xCenter };
+        });
+    }
+
+    function registrarLinhaCliente(info) {
+        if (typeof console === 'undefined' || !console.debug) return;
+        console.debug('pedido cliente', info);
+        if (info.recusouQuant && typeof console.warn === 'function') {
+            console.warn('pedido cliente: Bruto Unit não definido para não gravar a coluna Quant', info);
+        }
     }
 
     function extrairNomeCliente(texto) {
@@ -714,6 +908,7 @@
         var i;
         for (i = 0; i < linhas.length; i++) textoTodo.push(linhas[i].text);
         var nome = extrairNomeCliente(textoTodo.join('\n'));
+        var faixa = mapearFaixaBrutoUnit(linhas);
         var dados = {};
         var celulas = 0;
         for (i = 0; i < linhas.length; i++) {
@@ -722,7 +917,9 @@
             if (!descricao) continue;
             var dest = corteCliente(descricao);
             var emb = dest ? embalagemCliente(descricao, dest) : null;
-            var valor = brutoUnit(numerosDaLinha(linha));
+            var tokens = tokensNumericos(linha);
+            var leitura = escolherBrutoUnit(tokens, faixa);
+            var valor = leitura.token ? leitura.token.valor : null;
             if (dest && emb) {
                 var validas = (EMBALAGENS[dest.secao] || {})[dest.corte] || [];
                 if (validas.indexOf(emb) < 0) {
@@ -730,7 +927,17 @@
                     else emb = null;
                 }
             }
-            registrarLinhaCliente(descricao, dest, emb, valor);
+            registrarLinhaCliente({
+                descricao: descricao,
+                corte: dest ? dest.corte : null,
+                embalagem: emb || null,
+                tokensCandidatos: resumoTokens(tokens),
+                faixaBrutoUnit: faixa,
+                metodoEscolhido: leitura.metodo,
+                brutoUnitFinal: valor,
+                recusouQuant: !!leitura.recusouQuant,
+                inputEncontrado: !!(dest && emb && clienteNoDom(dest.secao, dest.corte, emb))
+            });
             if (!dest || !emb) continue;
             if (valor == null || valor <= 0 || valor > 999.99) continue;
             var modo = (emb === '20x500g' || emb === '25x400g') ? 'pacote' : 'kg';
