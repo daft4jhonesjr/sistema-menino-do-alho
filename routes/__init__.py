@@ -60,6 +60,9 @@ Estado atual:
                            /api/orcamento/<id>/toggle-pagamento
                            /api/orcamento/<id>/toggle_pagamento
     * ``financeiro_bp``  → /api/balanco/dados-atuais, /api/balanco/exportar-csv
+    * ``configuracoes_bp`` → /configuracoes/precos-frinense,
+                           /api/precos-frinense/salvar,
+                           /api/precos-frinense/ler-imagem
     * ``push_bp``        → /api/push/subscribe, /api/push/unsubscribe,
                            /api/push/vapid-public-key, /api/vapid-public-key (legado),
                            /api/push/status, /api/notificacoes/verificar_pendencias,
@@ -108,6 +111,7 @@ from .dashboard import dashboard_bp
 from .caixa import caixa_bp
 from .financeiro import financeiro_bp
 from .push import push_bp
+from .configuracoes import configuracoes_bp
 
 __all__ = [
     'auth_bp',
@@ -120,4 +124,5 @@ __all__ = [
     'caixa_bp',
     'financeiro_bp',
     'push_bp',
+    'configuracoes_bp',
 ]

@@ -237,7 +237,7 @@ def _modulo_auditoria(path):
         (('usuario',), 'USUARIOS'),
         (('documento', 'arquivo'), 'DOCUMENTOS'),
         (('venda',), 'VENDAS'),
-        (('config',), 'CONFIGURACOES'),
+        (('config', 'precos-frinense'), 'CONFIGURACOES'),
     )
     for trechos, modulo in regras:
         if any(trecho in p for trecho in trechos):
@@ -9011,6 +9011,7 @@ from routes.caixa import _limpar_valor_moeda  # re-export para vendas/produtos
 from routes import (
     auth_bp, master_bp, clientes_bp, produtos_bp,
     vendas_bp, documentos_bp, dashboard_bp, caixa_bp, financeiro_bp, push_bp,
+    configuracoes_bp,
 )
 
 app.register_blueprint(auth_bp)
@@ -9023,6 +9024,7 @@ app.register_blueprint(dashboard_bp)
 app.register_blueprint(caixa_bp)
 app.register_blueprint(financeiro_bp)
 app.register_blueprint(push_bp)
+app.register_blueprint(configuracoes_bp)
 
 # CSRF exemption CIRÚRGICA — somente endpoints chamados por bots externos
 # (autenticação via token no header Authorization). Todas as demais rotas

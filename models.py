@@ -1185,3 +1185,36 @@ class Documento(db.Model):
     
     def __repr__(self):
         return f'<Documento {self.public_id or self.id} - Tipo: {self.tipo}>'
+
+
+class TabelaPrecoFrinense(db.Model):
+    """Tabela corrente de preços Frinense e o comparativo do pedido do cliente.
+
+    Uma linha por empresa. ``dados_frinense`` e ``dados_cliente`` guardam JSON
+    com a matriz seção → corte → embalagem. A tabela nasce no ``db.create_all()``
+    do bootstrap; se o processo subir sem ela, a rota cria só esta tabela
+    (``checkfirst``), sem alterar as demais.
+    """
+
+    __tablename__ = 'tabelas_preco_frinense'
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    empresa_id = db.Column(
+        db.Integer,
+        db.ForeignKey('empresas.id', ondelete='CASCADE'),
+        nullable=False,
+        unique=True,
+    )
+    data_tabela = db.Column(db.String(20), nullable=True)
+    cliente_nome = db.Column(db.String(150), nullable=True)
+    dados_frinense = db.Column(db.Text, nullable=True)
+    dados_cliente = db.Column(db.Text, nullable=True)
+    atualizado_em = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    empresa = db.relationship(
+        'Empresa',
+        backref=db.backref('tabelas_preco_frinense', lazy='dynamic'),
+    )
+
+    def __repr__(self):
+        return f'<TabelaPrecoFrinense empresa_id={self.empresa_id}>'

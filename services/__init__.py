@@ -67,4 +67,7 @@ Mapa rápido:
     * ``services.pdf_embed``       → PDF inline do modal (allowlist
                                       Cloudinary, nome seguro, download)
     * ``services.clima``           → obter_clima_atual (Open-Meteo + cache)
+    * ``services.precos_frinense`` → tabela Frinense, comparativo do cliente
+                                      e leitura de imagem (código próprio;
+                                      não reexporta ``app.py``)
 """
