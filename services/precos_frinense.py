@@ -1,8 +1,8 @@
-"""Tabela Frinense, comparativo do pedido do cliente e leitura de imagem.
+"""Tabela Frinense e comparativo do pedido do cliente.
 
-A leitura usa a API de visão já disponível no ambiente (Gemini, senão OpenAI),
-via HTTP com ``requests``. Sem chave, a função levanta ``VisaoIndisponivel``
-e a rota responde 400 — o processo não cai.
+A foto é lida no navegador (Tesseract.js). Este módulo só guarda o esquema,
+a higienização do que a tela envia e a conta da diferença. Não chama API
+externa e não usa chave.
 
 Os preços da Frinense são R$/kg. No cliente, 20x500g e 25x400g podem vir
 por pacote: modo explícito ou, no Automático, valor abaixo de R$ 28.
@@ -10,15 +10,10 @@ por pacote: modo explícito ou, no Automático, valor abaixo de R$ 28.
 
 from __future__ import annotations
 
-import base64
 import json
-import logging
-import os
 import re
 import unicodedata
 from datetime import date
-
-logger = logging.getLogger(__name__)
 
 LIMIAR_PACOTE = 28.0
 FATORES_PACOTE = {
@@ -26,12 +21,6 @@ FATORES_PACOTE = {
     '25x400g': 0.4,
 }
 PRECO_MAX = 999.99
-
-MENSAGEM_SEM_CHAVE = (
-    'A leitura de imagem não está configurada. Adicione a variável de ambiente '
-    'GEMINI_API_KEY no painel do Render (Environment) ou no ambiente local e '
-    'reinicie o servidor. Se preferir a OpenAI, use OPENAI_API_KEY.'
-)
 
 _CHAVES_LISTA = ('itens', 'items', 'linhas', 'produtos', 'rows')
 _CHAVES_IGNORAR = _CHAVES_LISTA + (
@@ -51,8 +40,6 @@ _ALIASES_CORTE = {
     'PA': 'PONTA DE AGULHA',
     'DIANTEIRO': 'DIANTEIRO',
     'TRASEIRO': 'TRASEIRO',
-    'TRASEIRO L P': 'TRASEIRO',
-    'TRASEIRO LP': 'TRASEIRO',
     'CUPIM': 'CUPIM',
     'PEITO/2PELOS': 'PEITO/2PELOS',
     'PEITO/2 PELOS': 'PEITO/2PELOS',
@@ -93,22 +80,10 @@ _ALIASES_EMB = {
     '400G': '25x400g',
     '1KG': '1kg',
     '1KGS': '1kg',
-    '2X5': '1x30kg',
-    '2X5KG': '1x30kg',
+    '2X5': '6x5kg',
+    '2X5KG': '6x5kg',
     'PRECOUNICO': '1x30kg',
 }
-
-
-class VisaoIndisponivel(Exception):
-    """Nenhuma chave de visão está configurada."""
-
-
-class VisaoFalhou(Exception):
-    """A API de visão não devolveu uma leitura utilizável."""
-
-
-class ImagemInvalida(Exception):
-    """Arquivo ausente, grande demais ou que não é uma imagem."""
 
 
 def _emb(identificador, rotulo=None, opcional=False):
@@ -235,7 +210,7 @@ def canon_corte(valor):
         return _ALIASES_CORTE[s]
     if 'ROJAO' in s:
         return 'ROJÃO 2X5KG'
-    if 'LARGATO' in s or 'LAGARTO' in s:
+    if 'LARGATO' in s or 'LAGARTO' in s or re.search(r'\bL P\b', s) or re.search(r'\bLP\b', s):
         return 'LAGARTO PLANO'
     if 'COXAO' in s or re.search(r'\bPALETA\b', s):
         return 'COXÃO PALETA'
@@ -255,22 +230,28 @@ def canon_corte(valor):
 
 
 def detectar_embalagem_texto(texto):
-    """Embalagem citada numa descrição livre (pedido ou apelido de coluna)."""
+    """Embalagem citada numa descrição livre (pedido ou apelido de coluna).
+
+    400g e 500g vêm antes. 2x5, 6x5 e 5kg viram 6x5kg. ``Charque Kg`` sem
+    essa gramagem é a peça de 30 kg; ``1kg`` explícito fica na coluna 1kg.
+    """
     t = norm(texto)
     c = _compactar(t)
     if not c:
         return None
-    if '400' in c:
+    if '400' in c and 'G' in c and 'KG' not in c:
         return '25x400g'
-    if '500' in c:
+    if '500' in c and 'G' in c and 'KG' not in c:
         return '20x500g'
-    if '6X5' in c:
+    if '6X5' in c or '2X5' in c or re.search(r'(?<!\d)5\s*KG\b', t):
         return '6x5kg'
     if '3X10' in c:
         return '3x10kg'
-    if (re.search(r'\b1 KG\b', t) or re.search(r'\b1KG\b', t)) and '1X30' not in c:
+    if '1X30' in c:
+        return '1x30kg'
+    if re.search(r'\b1\s*KG\b', t):
         return '1kg'
-    if '1X30' in c or '2X5' in c or re.search(r'\bKG\b', t):
+    if re.search(r'\bKG\b', t):
         return '1x30kg'
     return None
 
@@ -693,7 +674,7 @@ def carregar_matriz(texto):
 
 
 def normalizar_leitura(bruto, tipo):
-    """Aceita o JSON da visão ou a matriz já canônica e devolve só chaves válidas."""
+    """Aceita a matriz da tela, ou linhas de pedido, e devolve só chaves válidas."""
     if isinstance(bruto, str):
         bruto = extrair_json(bruto)
     if isinstance(bruto, list):
@@ -761,255 +742,3 @@ def diferenca_reais(preco_frinense, celula_cliente, embalagem):
     if fri is None or cli is None:
         return None
     return round(cli - fri, 4)
-
-
-def montar_prompt(tipo):
-    esquema = json.dumps(schema_publico()['secoes'], ensure_ascii=False)
-    if tipo == 'cliente':
-        return (
-            'Você lê um print de pedido (WhatsApp ou ERP) e devolve SOMENTE JSON válido, '
-            'sem markdown e sem texto fora do JSON. Não invente preços. Use ponto decimal. '
-            'Campos ausentes ficam null.\n'
-            'Extraia cliente_nome da linha de empresa. Exemplo: '
-            '"Empresa: 001 Jns Comercio..." vira cliente_nome "JNS" '
-            '(primeiro nome útil, sem o código numérico).\n'
-            'Mapeie cada item pelo Bruto Unit impresso, sem converter pacote para kg. '
-            'unidade é "kg" ou "pacote".\n'
-            'Mapeamentos obrigatórios:\n'
-            '- "Charque Kg Dianteiro" -> DIANTEIRO / 1x30kg\n'
-            '- "Charque 400g Dianteiro" -> DIANTEIRO / 25x400g, unidade pacote\n'
-            '- "Charque 500g Traseiro L.P." -> TRASEIRO / 20x500g, unidade pacote\n'
-            '- "Charque Kg Cupim" -> CUPIM / 1x30kg\n'
-            '- "Charque 1kg" -> embalagem 1kg\n'
-            '- "Jerked Beef Kg P.A 2x5" -> PONTA DE AGULHA / 1x30kg\n'
-            '- "6x5kk" significa 6x5kg; "LARGATO PLANO" significa LAGARTO PLANO\n'
-            '- Maxbeef ou Sabor do Agreste vai na seção maxbeef; charque/jerked em jerkedbeef\n'
-            '- "Rojão" -> ROJÃO 2X5KG / 1x30kg na seção maxbeef\n'
-            'Seções e cortes permitidos:\n' + esquema + '\n'
-            'Formato:\n'
-            '{"cliente_nome": null, "itens": [{"secao": "jerkedbeef", "corte": "DIANTEIRO", '
-            '"embalagem": "1x30kg", "bruto_unit": 0, "unidade": "kg", "descricao": ""}]}'
-        )
-    return (
-        'Você lê uma foto da tabela de preços DR/Frinense (Jerked Beef e Maxbeef/'
-        'Sabor do Agreste) e devolve SOMENTE JSON válido, sem markdown. '
-        'Não invente preços. Use ponto decimal. Célula vazia, traço ou ilegível = null. '
-        'Os valores já são R$/kg.\n'
-        'Extraia data_tabela no formato AAAA-MM-DD quando a data aparecer na imagem.\n'
-        'Apelidos: "6x5kk" = "6x5kg"; "LARGATO PLANO" = "LAGARTO PLANO".\n'
-        'COXÃO PALETA só tem 1x30kg, 3x10kg e 6x5kg. '
-        'ROJÃO 2X5KG tem um preço único na chave 1x30kg, seção maxbeef.\n'
-        'Seções e cortes permitidos:\n' + esquema + '\n'
-        'Formato:\n'
-        '{"data_tabela": null, "jerkedbeef": {"PONTA DE AGULHA": {"1x30kg": null, '
-        '"3x10kg": null, "6x5kg": null, "20x500g": null, "25x400g": null, "1kg": null}}, '
-        '"maxbeef": {"ROJÃO 2X5KG": {"1x30kg": null}}}'
-    )
-
-
-def provedor_visao():
-    """(``gemini``|``openai``, chave) ou None. Gemini tem prioridade."""
-    gemini = (os.environ.get('GEMINI_API_KEY') or '').strip()
-    openai = (os.environ.get('OPENAI_API_KEY') or '').strip()
-    if gemini:
-        return ('gemini', gemini)
-    if openai:
-        return ('openai', openai)
-    return None
-
-
-def visao_configurada():
-    return provedor_visao() is not None
-
-
-def _sem_segredo(texto, segredo):
-    bruto = str(texto or '')
-    if segredo:
-        bruto = bruto.replace(segredo, '***')
-    return bruto[:300]
-
-
-def _modelos_gemini():
-    escolhido = (os.environ.get('GEMINI_MODEL') or '').strip()
-    if escolhido:
-        return (escolhido,)
-    return ('gemini-2.5-flash', 'gemini-2.0-flash')
-
-
-def _texto_gemini(payload):
-    candidatos = payload.get('candidates') or []
-    if not candidatos or not isinstance(candidatos[0], dict):
-        return ''
-    partes = ((candidatos[0].get('content') or {}).get('parts') or [])
-    return ''.join(
-        p.get('text') or '' for p in partes if isinstance(p, dict)
-    ).strip()
-
-
-def _chamar_gemini(jpeg, chave, tipo):
-    import requests
-
-    prompt = montar_prompt(tipo)
-    b64 = base64.b64encode(jpeg).decode('ascii')
-    modelos = _modelos_gemini()
-    ultimo = 'falha'
-    for indice, modelo in enumerate(modelos):
-        url = (
-            'https://generativelanguage.googleapis.com/v1beta/models/'
-            + modelo
-            + ':generateContent'
-        )
-        corpo = {
-            'contents': [{
-                'role': 'user',
-                'parts': [
-                    {'text': prompt},
-                    {'inlineData': {'mimeType': 'image/jpeg', 'data': b64}},
-                ],
-            }],
-            'generationConfig': {
-                'temperature': 0,
-                'maxOutputTokens': 8192,
-                'responseMimeType': 'application/json',
-            },
-        }
-        try:
-            resp = requests.post(
-                url,
-                headers={
-                    'Content-Type': 'application/json',
-                    'x-goog-api-key': chave,
-                },
-                json=corpo,
-                timeout=(10, 25),
-            )
-        except requests.RequestException as exc:
-            logger.warning('Gemini indisponível: %s', exc.__class__.__name__)
-            raise VisaoFalhou('rede') from exc
-        if resp.status_code == 404 and indice < len(modelos) - 1:
-            ultimo = 'modelo'
-            continue
-        if resp.status_code >= 400:
-            logger.warning(
-                'Gemini HTTP %s: %s',
-                resp.status_code,
-                _sem_segredo(resp.text, chave),
-            )
-            raise VisaoFalhou('http')
-        try:
-            payload = resp.json()
-        except ValueError as exc:
-            raise VisaoFalhou('json') from exc
-        texto = _texto_gemini(payload)
-        if not texto:
-            raise VisaoFalhou('vazio')
-        return texto
-    raise VisaoFalhou(ultimo)
-
-
-def _chamar_openai(jpeg, chave, tipo):
-    import requests
-
-    modelo = (os.environ.get('OPENAI_MODEL') or 'gpt-4o-mini').strip() or 'gpt-4o-mini'
-    b64 = base64.b64encode(jpeg).decode('ascii')
-    corpo = {
-        'model': modelo,
-        'temperature': 0,
-        'max_tokens': 4096,
-        'response_format': {'type': 'json_object'},
-        'messages': [{
-            'role': 'user',
-            'content': [
-                {'type': 'text', 'text': montar_prompt(tipo)},
-                {
-                    'type': 'image_url',
-                    'image_url': {'url': 'data:image/jpeg;base64,' + b64},
-                },
-            ],
-        }],
-    }
-    try:
-        resp = requests.post(
-            'https://api.openai.com/v1/chat/completions',
-            headers={
-                'Authorization': 'Bearer ' + chave,
-                'Content-Type': 'application/json',
-            },
-            json=corpo,
-            timeout=(10, 25),
-        )
-    except requests.RequestException as exc:
-        logger.warning('OpenAI indisponível: %s', exc.__class__.__name__)
-        raise VisaoFalhou('rede') from exc
-    if resp.status_code >= 400:
-        logger.warning(
-            'OpenAI HTTP %s: %s',
-            resp.status_code,
-            _sem_segredo(resp.text, chave),
-        )
-        raise VisaoFalhou('http')
-    try:
-        payload = resp.json()
-        return payload['choices'][0]['message']['content']
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
-        raise VisaoFalhou('json') from exc
-
-
-def preparar_imagem_jpeg(conteudo):
-    """Reencoda para JPEG RGB de no máximo 1600 px. Não grava o arquivo."""
-    if not conteudo:
-        raise ImagemInvalida('A imagem chegou vazia.')
-    if len(conteudo) > 8 * 1024 * 1024:
-        raise ImagemInvalida('A imagem deve ter até 8 MB.')
-    try:
-        from PIL import Image
-    except ImportError as exc:
-        raise VisaoFalhou('Pillow indisponível') from exc
-    import io
-    try:
-        img = Image.open(io.BytesIO(conteudo))
-        largura, altura = img.size
-        if largura and altura and largura * altura > 24_000_000:
-            raise ImagemInvalida('Essa imagem é grande demais para ler.')
-        img.load()
-    except ImagemInvalida:
-        raise
-    except Exception as exc:
-        nome = exc.__class__.__name__
-        if nome == 'DecompressionBombError':
-            raise ImagemInvalida('Essa imagem é grande demais para ler.') from exc
-        raise ImagemInvalida(
-            'Não consegui abrir essa imagem. Envie JPG, PNG ou WEBP.'
-        ) from exc
-    if img.mode != 'RGB':
-        img = img.convert('RGB')
-    img.thumbnail((1600, 1600))
-    saida = io.BytesIO()
-    img.save(saida, format='JPEG', quality=82, optimize=True)
-    return saida.getvalue()
-
-
-def ler_precos_da_imagem(conteudo, tipo):
-    """Lê a foto e devolve data/cliente e a matriz já normalizada.
-
-    Sem chave, levanta ``VisaoIndisponivel`` antes de abrir a imagem.
-    """
-    if tipo not in ('frinense', 'cliente'):
-        raise ImagemInvalida('Informe o tipo frinense ou cliente.')
-    provedor = provedor_visao()
-    if not provedor:
-        raise VisaoIndisponivel(MENSAGEM_SEM_CHAVE)
-    jpeg = preparar_imagem_jpeg(conteudo)
-    nome, chave = provedor
-    try:
-        if nome == 'gemini':
-            texto = _chamar_gemini(jpeg, chave, tipo)
-        else:
-            texto = _chamar_openai(jpeg, chave, tipo)
-        bruto = extrair_json(texto)
-    except (VisaoFalhou, ImagemInvalida):
-        raise
-    except Exception as exc:
-        logger.warning('Falha ao interpretar a visão: %s', exc.__class__.__name__)
-        raise VisaoFalhou('resposta inválida') from exc
-    return normalizar_leitura(bruto, tipo)

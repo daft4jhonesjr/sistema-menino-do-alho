@@ -1,5 +1,6 @@
 /**
  * Tabela paralela Frinense × cliente.
+ * A foto é lida no navegador por static/js/leitor_precos_frinense.js.
  * A conversão de pacote (limiar e fatores) vem do JSON #pf-boot, a mesma
  * regra de services/precos_frinense.py: abaixo de R$ 28 no modo Auto,
  * 400g divide por 0,4 e 500g por 0,5. A diferença é cliente/kg − Frinense.
@@ -12,6 +13,7 @@
     var LIMIAR = 28;
     var salvando = false;
     var lendo = false;
+    var textoOverlayOriginal = '';
 
     var CLASSE_DIFF_POS = 'inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300';
     var CLASSE_DIFF_NEG = 'inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400';
@@ -42,14 +44,33 @@
         }
     }
 
+    function spanOverlay() {
+        var overlayEl = document.getElementById('overlay-carregando-global');
+        return overlayEl ? overlayEl.querySelector('span') : null;
+    }
+
     function overlay(ativo) {
         if (ativo) {
             if (window.mostrarCarregamentoAcao) window.mostrarCarregamentoAcao(0);
             else if (window.showLoading) window.showLoading();
             return;
         }
+        var span = spanOverlay();
+        if (span && textoOverlayOriginal) {
+            span.textContent = textoOverlayOriginal;
+            span.style.whiteSpace = '';
+        }
         if (window.ocultarCarregamentoAcao) window.ocultarCarregamentoAcao();
         if (window.hideLoading) window.hideLoading();
+    }
+
+    function definirProgresso(mensagem) {
+        overlay(true);
+        var span = spanOverlay();
+        if (!span) return;
+        if (!textoOverlayOriginal) textoOverlayOriginal = span.textContent || 'Carregando...';
+        span.textContent = mensagem;
+        span.style.whiteSpace = 'nowrap';
     }
 
     function travar(sim) {
@@ -204,9 +225,7 @@
                     valor = (cel && typeof cel === 'object') ? cel.valor : cel;
                     if (valor == null || valor === '') continue;
                     input.value = fmtNumero(valor);
-                    if (destacarCampos) {
-                        destacar(input, lado === 'cliente' ? 'pf-flash-cliente' : 'pf-flash-frinense');
-                    }
+                    if (destacarCampos) destacar(input, 'pf-flash-frinense');
                     if (lado === 'cliente') {
                         box = tr.querySelector('[data-modo]');
                         if (box) {
@@ -232,7 +251,7 @@
         if (tipo === 'cliente' && data.cliente_nome) {
             var campoCliente = document.getElementById('pf-cliente');
             campoCliente.value = data.cliente_nome;
-            destacar(campoCliente, 'pf-flash-cliente');
+            destacar(campoCliente, 'pf-flash-frinense');
         }
         if (celulas > 0) {
             limparLado(tipo === 'cliente' ? 'cliente' : 'frinense');
@@ -327,42 +346,44 @@
         });
     }
 
+    function textoLeitura(qtd) {
+        if (qtd === 1) {
+            return 'Leitura concluída: 1 preço preenchido. Confira os valores e clique em Salvar Alterações.';
+        }
+        return 'Leitura concluída: ' + qtd + ' preços preenchidos. Confira os valores e clique em Salvar Alterações.';
+    }
+
     function lerImagem(arquivo, tipo) {
         if (ocupado()) return;
+        var leitor = window.LeitorPrecosFrinense;
+        if (!leitor || !window.Tesseract || !window.Tesseract.recognize) {
+            mostrarAviso(
+                'O leitor de imagem não carregou. Verifique a conexão e tente de novo. Os campos continuam editáveis.',
+                'erro'
+            );
+            return;
+        }
         lendo = true;
         travar(true);
-        overlay(true);
-        var fd = new FormData();
-        fd.append('imagem', arquivo);
-        fd.append('tipo', tipo);
-        var token = window.getCsrfHeaders ? window.getCsrfHeaders()['X-CSRFToken'] : '';
-        if (token) fd.append('csrf_token', token);
-        var headers = { 'X-Requested-With': 'XMLHttpRequest' };
-        if (token) headers['X-CSRFToken'] = token;
-        fetch(boot.ler_url, {
-            method: 'POST',
-            headers: headers,
-            body: fd
-        }).then(function (resp) {
-            return lerJson(resp).then(function (data) {
-                if (!resp.ok || data.ok === false) {
-                    mostrarAviso(data.erro || 'Não foi possível ler a imagem.', 'erro');
-                    return;
-                }
-                aplicarLeitura(data);
-                if (data.aviso) {
-                    mostrarAviso(data.aviso, 'aviso');
-                } else if ((data.celulas || 0) > 0) {
-                    mostrarAviso(
-                        (data.celulas || 0) + ' preço(s) lido(s). Revise e clique em Salvar Alterações.',
-                        'ok'
-                    );
-                } else {
-                    mostrarAviso('Não encontrei preços nessa foto. Revise o que foi preenchido.', 'aviso');
-                }
-            });
+        definirProgresso('Preparando imagem...');
+        leitor.ler(arquivo, tipo, definirProgresso).then(function (data) {
+            aplicarLeitura(data || {});
+            var qtd = (data && data.celulas) || 0;
+            if (qtd > 0) {
+                mostrarAviso(textoLeitura(qtd), 'ok');
+            } else if (data && (data.data_tabela || data.cliente_nome)) {
+                mostrarAviso(
+                    'Leitura concluída, mas nenhum preço foi reconhecido. Confira o que foi preenchido e complete o restante na mão.',
+                    'aviso'
+                );
+            } else {
+                mostrarAviso('Nenhum preço reconhecido nessa foto. Os campos continuam editáveis.', 'aviso');
+            }
         }).catch(function () {
-            mostrarAviso('Não foi possível ler a imagem. Verifique a conexão e tente de novo.', 'erro');
+            mostrarAviso(
+                'Não foi possível ler essa imagem. Tente outra foto ou preencha os campos na mão.',
+                'erro'
+            );
         }).then(function () {
             overlay(false);
             travar(false);

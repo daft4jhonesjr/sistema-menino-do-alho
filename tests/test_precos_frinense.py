@@ -2,27 +2,18 @@
 from __future__ import annotations
 
 import ast
-import os
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from services.precos_frinense import (
-    ImagemInvalida,
-    MENSAGEM_SEM_CHAVE,
-    VisaoIndisponivel,
     diferenca_reais,
     extrair_nome_curto,
-    ler_precos_da_imagem,
     limpar_nome_cliente,
-    montar_prompt,
     normalizar_data,
     normalizar_leitura,
     preco_comparavel,
-    provedor_visao,
     sanitizar_para_salvar,
     schema_publico,
-    visao_configurada,
 )
 
 _RAIZ = Path(__file__).resolve().parents[1]
@@ -100,10 +91,12 @@ class TestPrecoFrinense(unittest.TestCase):
         pacote_400 = dados['jerkedbeef']['DIANTEIRO']['25x400g']
         self.assertEqual(pacote_400['valor'], 18)
         self.assertEqual(pacote_400['modo'], 'pacote')
-        self.assertEqual(dados['jerkedbeef']['TRASEIRO']['20x500g']['valor'], 23.05)
-        self.assertEqual(dados['jerkedbeef']['TRASEIRO']['20x500g']['modo'], 'pacote')
+        self.assertEqual(dados['jerkedbeef']['LAGARTO PLANO']['20x500g']['valor'], 23.05)
+        self.assertEqual(dados['jerkedbeef']['LAGARTO PLANO']['20x500g']['modo'], 'pacote')
+        self.assertNotIn('TRASEIRO', dados['jerkedbeef'])
         self.assertEqual(dados['jerkedbeef']['CUPIM']['1x30kg']['valor'], 36)
-        self.assertEqual(dados['jerkedbeef']['PONTA DE AGULHA']['1x30kg']['valor'], 31.2)
+        self.assertEqual(dados['jerkedbeef']['PONTA DE AGULHA']['6x5kg']['valor'], 31.2)
+        self.assertNotIn('1x30kg', dados['jerkedbeef']['PONTA DE AGULHA'])
         self.assertEqual(dados['jerkedbeef']['CUPIM']['1kg']['valor'], 40)
         self.assertEqual(dados['jerkedbeef']['LAGARTO PLANO']['6x5kg']['valor'], 30)
         self.assertEqual(dados['maxbeef']['DIANTEIRO']['6x5kg']['valor'], 29)
@@ -158,31 +151,6 @@ class TestPrecoFrinense(unittest.TestCase):
             'JNS',
         )
 
-    def test_sem_chave_nao_tenta_ler_a_imagem(self):
-        with patch.dict(os.environ, {'GEMINI_API_KEY': '', 'OPENAI_API_KEY': ''}, clear=False):
-            self.assertFalse(visao_configurada())
-            with self.assertRaises(VisaoIndisponivel) as ctx:
-                ler_precos_da_imagem(b'nao-e-imagem', 'frinense')
-        self.assertIn('GEMINI_API_KEY', str(ctx.exception))
-        self.assertIn('Render', str(ctx.exception))
-        self.assertEqual(str(ctx.exception), MENSAGEM_SEM_CHAVE)
-
-    def test_gemini_tem_prioridade_e_tipo_invalido_nao_consulta_a_rede(self):
-        with patch.dict(os.environ, {'GEMINI_API_KEY': 'abc', 'OPENAI_API_KEY': 'def'}):
-            self.assertEqual(provedor_visao()[0], 'gemini')
-        with self.assertRaises(ImagemInvalida):
-            ler_precos_da_imagem(b'x', 'outro')
-
-    def test_prompt_cita_os_apelidos_e_os_exemplos_do_pedido(self):
-        frinense = montar_prompt('frinense')
-        self.assertIn('6x5kk', frinense)
-        self.assertIn('LARGATO PLANO', frinense)
-        self.assertIn('JSON', frinense)
-        cliente = montar_prompt('cliente')
-        self.assertIn('Charque 400g Dianteiro', cliente)
-        self.assertIn('Jerked Beef Kg P.A 2x5', cliente)
-        self.assertIn('cliente_nome', cliente)
-
     def test_modelo_card_e_rotas_existem(self):
         src = (_RAIZ / 'models.py').read_text(encoding='utf-8')
         tree = ast.parse(src)
@@ -211,13 +179,15 @@ class TestPrecoFrinense(unittest.TestCase):
         rotas = (_RAIZ / 'routes' / 'configuracoes.py').read_text(encoding='utf-8')
         self.assertIn("/configuracoes/precos-frinense", rotas)
         self.assertIn("/api/precos-frinense/salvar", rotas)
-        self.assertIn("/api/precos-frinense/ler-imagem", rotas)
-        self.assertIn('MENSAGEM_SEM_CHAVE', rotas)
+        self.assertNotIn("/api/precos-frinense/ler-imagem", rotas)
+        self.assertNotIn('GEMINI_API_KEY', rotas)
+        self.assertNotIn('OPENAI_API_KEY', rotas)
         servico = (_RAIZ / 'services' / 'precos_frinense.py').read_text(encoding='utf-8')
-        self.assertIn('GEMINI_API_KEY', servico)
-        self.assertIn('OPENAI_API_KEY', servico)
+        self.assertNotIn('GEMINI_API_KEY', servico)
+        self.assertNotIn('OPENAI_API_KEY', servico)
         exemplo = (_RAIZ / '.env.example').read_text(encoding='utf-8')
-        self.assertIn('GEMINI_API_KEY=', exemplo)
+        self.assertNotIn('GEMINI_API_KEY', exemplo)
+        self.assertNotIn('OPENAI_API_KEY', exemplo)
         pagina = (_RAIZ / 'templates' / 'configuracoes' / 'precos_frinense.html').read_text(encoding='utf-8')
         self.assertIn('Ler Foto da Tabela Frinense', pagina)
         self.assertIn('Ler Foto do Pedido do Cliente', pagina)
@@ -225,6 +195,15 @@ class TestPrecoFrinense(unittest.TestCase):
         self.assertIn('Frinense (R$/kg)', pagina)
         self.assertIn('Cliente (R$)', pagina)
         self.assertIn('Diferença (R$)', pagina)
+        self.assertIn('tesseract.js@5/dist/tesseract.min.js', pagina)
+        self.assertIn('leitor_precos_frinense.js', pagina)
+        self.assertNotIn('GEMINI_API_KEY', pagina)
+        self.assertNotIn('OPENAI_API_KEY', pagina)
+        leitor = (_RAIZ / 'static' / 'js' / 'leitor_precos_frinense.js').read_text(encoding='utf-8')
+        self.assertIn('parsearTabelaFrinense', leitor)
+        self.assertIn('parsearPedidoCliente', leitor)
+        self.assertIn("Tesseract.recognize", leitor)
+        self.assertIn("'por'", leitor)
 
 
 if __name__ == '__main__':

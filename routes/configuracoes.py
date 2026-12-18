@@ -3,8 +3,8 @@
 Rotas:
     * ``GET  /configuracoes/precos-frinense``
     * ``POST /api/precos-frinense/salvar``
-    * ``POST /api/precos-frinense/ler-imagem``
 
+A foto é lida no navegador. Aqui só entra o que a tela já conferiu.
 A linha é sempre da ``empresa_id`` do usuário logado. O corpo da requisição
 não escolhe o tenant.
 """
@@ -24,26 +24,14 @@ from services.auth_utils import tenant_required
 from services.config_helpers import registrar_log
 from services.db_utils import _safe_db_commit, empresa_id_atual, query_tenant
 from services.precos_frinense import (
-    ImagemInvalida,
-    MENSAGEM_SEM_CHAVE,
-    VisaoFalhou,
-    VisaoIndisponivel,
     carregar_matriz,
-    ler_precos_da_imagem,
     limpar_nome_cliente,
     normalizar_data,
     sanitizar_para_salvar,
     schema_publico,
-    visao_configurada,
 )
 
 configuracoes_bp = Blueprint('configuracoes', __name__)
-
-_MENSAGEM_LEITURA = (
-    'Não foi possível ler a imagem agora. Tente outra foto, mais nítida, '
-    'ou preencha os campos na mão.'
-)
-
 
 def _erro_tabela_ausente(exc):
     texto = str(exc).lower()
@@ -123,14 +111,12 @@ def precos_frinense():
         'limiar_pacote': esquema['limiar_pacote'],
         'fatores_pacote': esquema['fatores_pacote'],
         'salvar_url': url_for('configuracoes.salvar_precos_frinense'),
-        'ler_url': url_for('configuracoes.ler_imagem_precos_frinense'),
     }
     return render_template(
         'configuracoes/precos_frinense.html',
         schema=esquema,
         boot=boot,
         atualizado_em=_formatar_atualizado(registro.atualizado_em) if registro else None,
-        visao_configurada=visao_configurada(),
     )
 
 
@@ -185,62 +171,3 @@ def salvar_precos_frinense():
         data_tabela=data_tabela or '',
         cliente_nome=cliente_nome or '',
     )
-
-
-@configuracoes_bp.route('/api/precos-frinense/ler-imagem', methods=['POST'])
-@limiter.limit(
-    '15 per minute',
-    methods=['POST'],
-    error_message='Muitas leituras de imagem. Aguarde um instante.',
-)
-@login_required
-@tenant_required
-def ler_imagem_precos_frinense():
-    tipo = (request.form.get('tipo') or '').strip().lower()
-    if tipo not in ('frinense', 'cliente'):
-        return jsonify(ok=False, erro='Informe o tipo frinense ou cliente.'), 400
-    if not visao_configurada():
-        return jsonify(ok=False, erro=MENSAGEM_SEM_CHAVE), 400
-    arquivo = request.files.get('imagem')
-    if arquivo is None:
-        return jsonify(ok=False, erro='Envie uma imagem.'), 400
-    conteudo = arquivo.read()
-    try:
-        resultado = ler_precos_da_imagem(conteudo, tipo)
-    except VisaoIndisponivel:
-        return jsonify(ok=False, erro=MENSAGEM_SEM_CHAVE), 400
-    except ImagemInvalida as exc:
-        return jsonify(ok=False, erro=str(exc)), 400
-    except VisaoFalhou:
-        current_app.logger.warning('Leitura de preços Frinense falhou', exc_info=True)
-        return jsonify(ok=False, erro=_MENSAGEM_LEITURA), 502
-
-    resposta = {
-        'ok': True,
-        'tipo': tipo,
-        'dados': resultado['dados'],
-        'celulas': resultado['celulas'],
-    }
-    if tipo == 'frinense':
-        resposta['data_tabela'] = resultado.get('data_tabela') or ''
-    else:
-        resposta['cliente_nome'] = resultado.get('cliente_nome') or ''
-    if (
-        resultado['celulas'] == 0
-        and not resposta.get('data_tabela')
-        and not resposta.get('cliente_nome')
-    ):
-        resposta['aviso'] = (
-            'Nenhum preço reconhecido na imagem. Tente uma foto mais nítida, '
-            'com a tabela ou o pedido inteiros visíveis.'
-        )
-    try:
-        if tipo == 'frinense':
-            texto = f"Leu foto da tabela Frinense ({resultado['celulas']} preço(s))."
-        else:
-            nome = resultado.get('cliente_nome') or 'cliente'
-            texto = f"Leu foto do pedido de {nome} ({resultado['celulas']} preço(s))."
-        registrar_log('EDITAR', 'CONFIGURACOES', texto)
-    except Exception:
-        current_app.logger.exception('Falha ao auditar leitura de preços Frinense')
-    return jsonify(resposta)

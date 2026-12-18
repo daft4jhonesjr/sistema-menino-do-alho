@@ -1,0 +1,120 @@
+'use strict';
+
+const assert = require('assert');
+const leitor = require('../static/js/leitor_precos_frinense.js');
+
+function palavra(texto, x, y, largura) {
+    const w = largura || Math.max(36, String(texto).length * 7);
+    return { text: texto, bbox: { x0: x, y0: y, x1: x + w, y1: y + 16 } };
+}
+
+function linha(texto, y) {
+    return { text: texto, bbox: { x0: 10, y0: y, x1: 520, y1: y + 18 }, words: [] };
+}
+
+function tabela() {
+    return {
+        text: '18/12/2026',
+        words: [
+            palavra('18/12/2026', 20, 8, 90),
+            palavra('1x30kg', 120, 40),
+            palavra('6x5kk', 320, 40),
+            palavra('25x400g', 520, 40),
+            palavra('DIANTEIRO', 10, 120, 90),
+            palavra('32,50', 120, 120),
+            palavra('18,00', 520, 120),
+            palavra('LARGATO PLANO', 10, 160, 110),
+            palavra('29,90', 320, 160),
+            palavra('COXAO PALETA', 10, 200, 110),
+            palavra('27,00', 120, 200),
+            palavra('22,00', 420, 200),
+            palavra('MAXBEEF', 10, 250, 80),
+            palavra('PEITO', 10, 300, 60),
+            palavra('26,40', 120, 300),
+            palavra('ROJAO', 10, 340, 70),
+            palavra('33,40', 260, 340),
+        ],
+    };
+}
+
+const frinense = leitor.parsearTabelaFrinense(tabela());
+assert.strictEqual(frinense.data_tabela, '2026-12-18');
+assert.strictEqual(frinense.dados.jerkedbeef.DIANTEIRO['1x30kg'], 32.5);
+assert.strictEqual(frinense.dados.jerkedbeef.DIANTEIRO['25x400g'], 18);
+assert.strictEqual(frinense.dados.jerkedbeef['LAGARTO PLANO']['6x5kg'], 29.9);
+assert.strictEqual(frinense.dados.jerkedbeef['COXÃO PALETA']['1x30kg'], 27);
+assert.strictEqual(frinense.dados.jerkedbeef['COXÃO PALETA']['20x500g'], undefined);
+assert.strictEqual(frinense.dados.jerkedbeef['COXÃO PALETA']['25x400g'], undefined);
+assert.strictEqual(frinense.dados.maxbeef.PEITO['1x30kg'], 26.4);
+assert.strictEqual(frinense.dados.maxbeef['ROJÃO 2X5KG']['1x30kg'], 33.4);
+assert.strictEqual(frinense.dados.jerkedbeef.PEITO, undefined);
+
+const ocrRuido = {
+    words: [
+        palavra('2O,90', 120, 80),
+        palavra('DIANTEIRO', 10, 80, 90),
+        palavra('1x30kg', 120, 30),
+        palavra('3x10kg', 220, 30),
+    ],
+};
+assert.strictEqual(leitor.parsearTabelaFrinense(ocrRuido).dados.jerkedbeef.DIANTEIRO['1x30kg'], 20.9);
+
+const cabecalhoTrocado = {
+    words: [
+        palavra('18/12/2026', 20, 8, 90),
+        palavra('Tx30kg', 160, 40),
+        palavra('DIANTEIRO', 10, 100, 90),
+        palavra('32,50', 170, 100),
+    ],
+};
+assert.strictEqual(
+    leitor.parsearTabelaFrinense(cabecalhoTrocado).dados.jerkedbeef.DIANTEIRO['1x30kg'],
+    32.5
+);
+
+const pedido = {
+    text: 'Empresa: 001 Jns Comercio De Produtos Alimenticios Ltda',
+    lines: [
+        linha('Empresa: 001 Jns Comercio De Produtos Alimenticios Ltda', 10),
+        linha('Charque 400g Dianteiro 250,000 18,0000 4.500,00', 40),
+        linha('Charque 500g Traseiro L.P. 100,000 23,0500 2.305,00', 70),
+        linha('Charque Kg Traseiro 80,000 34,2000 2.736,00', 100),
+        linha('Charque Kg Cupim 10,000 36,0000 360,00', 130),
+        linha('Jerked Beef Kg P.A 2x5 8,000 31,2000 249,60', 160),
+        linha('Charque 1kg Cupim 4,000 40,0000 160,00', 190),
+        linha('Charque Kg Peito 12,000 28,5000 342,00', 220),
+        linha('Maxbeef Dianteiro 6x5kg 6,000 29,0000 174,00', 250),
+        linha('Charque Kg Dianteiro 9,000 12,5000 112,50', 280),
+    ],
+};
+const cliente = leitor.parsearPedidoCliente(pedido);
+assert.strictEqual(cliente.cliente_nome, 'Jns Comercio De Produtos Alimenticios Ltda');
+assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['25x400g'].valor, 18);
+assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['25x400g'].modo, 'pacote');
+assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['20x500g'].valor, 23.05);
+assert.strictEqual(cliente.dados.jerkedbeef['LAGARTO PLANO']['20x500g'].modo, 'pacote');
+assert.strictEqual(cliente.dados.jerkedbeef.TRASEIRO['1x30kg'].valor, 34.2);
+assert.strictEqual(cliente.dados.jerkedbeef.TRASEIRO['1x30kg'].modo, 'kg');
+assert.strictEqual(cliente.dados.jerkedbeef.CUPIM['1x30kg'].valor, 36);
+assert.strictEqual(cliente.dados.jerkedbeef.CUPIM['1kg'].valor, 40);
+assert.strictEqual(cliente.dados.jerkedbeef['PONTA DE AGULHA']['6x5kg'].valor, 31.2);
+assert.strictEqual(cliente.dados.jerkedbeef['PEITO/2PELOS']['1x30kg'].valor, 28.5);
+assert.strictEqual(cliente.dados.maxbeef.DIANTEIRO['6x5kg'].valor, 29);
+assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['1x30kg'].valor, 12.5);
+assert.ok(cliente.celulas >= 9);
+
+const semQuatroCasas = leitor.parsearPedidoCliente({
+    lines: [linha('Charque Kg Dianteiro 10,00 44,50 445,00', 20)],
+});
+assert.strictEqual(semQuatroCasas.dados.jerkedbeef.DIANTEIRO['1x30kg'].valor, 44.5);
+
+assert.strictEqual(
+    leitor.textoProgresso({ status: 'recognizing text', progress: 0.65 }),
+    'Lendo imagem... 65%'
+);
+assert.strictEqual(
+    leitor.textoProgresso({ status: 'loading language traineddata', progress: 0.4 }),
+    'Preparando leitura... 40%'
+);
+
+console.log('leitor ok', frinense.celulas, cliente.celulas);

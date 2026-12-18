@@ -61,8 +61,7 @@ Estado atual:
                            /api/orcamento/<id>/toggle_pagamento
     * ``financeiro_bp``  → /api/balanco/dados-atuais, /api/balanco/exportar-csv
     * ``configuracoes_bp`` → /configuracoes/precos-frinense,
-                           /api/precos-frinense/salvar,
-                           /api/precos-frinense/ler-imagem
+                           /api/precos-frinense/salvar
     * ``push_bp``        → /api/push/subscribe, /api/push/unsubscribe,
                            /api/push/vapid-public-key, /api/vapid-public-key (legado),
                            /api/push/status, /api/notificacoes/verificar_pendencias,
