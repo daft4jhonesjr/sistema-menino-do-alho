@@ -1036,6 +1036,12 @@
             var item = preparadas[i];
             var leitura = escolherBrutoUnit(item.tokens, colunas);
             var valor = leitura.token ? leitura.token.valor : null;
+            var ignorado = null;
+            if ((!item.dest || !item.emb) && (pareceLinhaPedido(item.linha.text, item.tokens) || pareceLinhaPedido(item.descricao, item.tokens))) {
+                ignorado = itemIgnorado(item, !item.dest ? 'corte nao reconhecido' : 'embalagem nao reconhecida');
+            } else if (item.dest && item.emb && (valor == null || valor <= 0 || valor > 999.99)) {
+                ignorado = itemIgnorado(item, leitura.motivo || 'preco unitario ambiguo');
+            }
             var registro = {
                 textoLinha: item.linha.text || item.descricao,
                 corte: item.dest ? item.dest.corte : null,
@@ -1045,6 +1051,7 @@
                 metodoEscolhido: leitura.metodo,
                 brutoUnitFinal: valor,
                 motivoDescarte: valor == null ? leitura.motivo : null,
+                ignorado: ignorado,
                 inputEncontrado: !!(item.dest && item.emb && clienteNoDom(item.dest.secao, item.dest.corte, item.emb))
             };
             diagnostico.push(registro);
@@ -1063,7 +1070,85 @@
         }
         if (root) root.__DEBUG_OCR_CLIENTE = diagnostico;
         if (typeof console !== 'undefined' && console.table) console.table(diagnostico);
-        return { cliente_nome: nome, dados: dados, celulas: celulas, sem_preco: semPreco, diagnostico: diagnostico };
+        var pedidosIgnorados = [];
+        for (i = 0; i < diagnostico.length; i++) {
+            if (diagnostico[i].ignorado) pedidosIgnorados.push(diagnostico[i].ignorado);
+        }
+        return {
+            cliente_nome: nome,
+            dados: dados,
+            celulas: celulas,
+            sem_preco: semPreco,
+            pedidos_ignorados: pedidosIgnorados,
+            diagnostico: diagnostico
+        };
+    }
+
+    function textoDoOcr(ocrData) {
+        var ocr = ocrData || {};
+        var partes = [];
+        if (ocr.text) partes.push(ocr.text);
+        var linhas = linhasDe(ocr);
+        var i;
+        for (i = 0; i < linhas.length; i++) partes.push(linhas[i].text || '');
+        return partes.join('\n');
+    }
+
+    function detectarTipoImagem(ocrData) {
+        var bruto = textoDoOcr(ocrData);
+        var s = norm(bruto);
+        var c = compactar(bruto);
+        var frinense = 0;
+        var cliente = 0;
+        if (c.indexOf('1X30') >= 0) frinense += 3;
+        if (c.indexOf('3X10') >= 0) frinense += 2;
+        if (c.indexOf('6X5') >= 0) frinense += 2;
+        if (c.indexOf('20X500') >= 0) frinense += 2;
+        if (c.indexOf('25X400') >= 0) frinense += 2;
+        if (s.indexOf('MAXBEEF') >= 0) frinense += 2;
+        if (s.indexOf('SABOR') >= 0 && s.indexOf('AGRESTE') >= 0) frinense += 2;
+        if (s.indexOf('FRINENSE') >= 0) frinense += 1;
+        if (s.indexOf('EMPRESA') >= 0) cliente += 3;
+        if (s.indexOf('BRUTO') >= 0 && s.indexOf('UNIT') >= 0) cliente += 3;
+        else if (s.indexOf('BRUTO') >= 0) cliente += 1;
+        if (s.indexOf('CHARQUE') >= 0) cliente += 2;
+        if (s.indexOf('JERKED BEEF') >= 0 || /\bJERKED\b/.test(s)) cliente += 2;
+        if (s.indexOf('QUANT') >= 0) cliente += 1;
+        var tipo = null;
+        var ambigua = true;
+        if (frinense >= 3 && frinense >= cliente + 2) {
+            tipo = 'frinense';
+            ambigua = false;
+        } else if (cliente >= 3 && cliente >= frinense + 2) {
+            tipo = 'cliente';
+            ambigua = false;
+        }
+        return {
+            tipo: tipo,
+            ambigua: ambigua,
+            pontosFrinense: frinense,
+            pontosCliente: cliente
+        };
+    }
+
+    function pareceLinhaPedido(texto, tokens) {
+        var s = norm(texto);
+        if (!s) return false;
+        if (s.indexOf('EMPRESA') === 0) return false;
+        if (/\bQUANT\b/.test(s) && /\bBRUTO\b/.test(s)) return false;
+        if (s.indexOf('CHARQUE') >= 0 || s.indexOf('JERKED') >= 0 || s.indexOf('MAXBEEF') >= 0) return true;
+        return !!(corteCliente(texto) && tokens && tokens.length);
+    }
+
+    function itemIgnorado(item, motivo) {
+        return {
+            texto: (item.linha && item.linha.text) || item.descricao,
+            descricao: item.descricao,
+            secao: item.dest ? item.dest.secao : null,
+            corte: item.dest ? item.dest.corte : null,
+            embalagem: item.emb || null,
+            motivo: motivo
+        };
     }
 
     function preprocessarImagem(arquivo, tipo) {
@@ -1127,23 +1212,56 @@
         return 'Preparando leitura... ' + pct + '%';
     }
 
-    function ler(arquivo, tipo, aoProgresso) {
-        if (aoProgresso) aoProgresso('Preparando imagem...');
-        return preprocessarImagem(arquivo, tipo).then(function (dataUrl) {
-            if (!root || !root.Tesseract || !root.Tesseract.recognize) {
-                return Promise.reject(new Error('sem-tesseract'));
+    function reconhecerImagem(dataUrl, aoProgresso) {
+        if (!root || !root.Tesseract || !root.Tesseract.recognize) {
+            return Promise.reject(new Error('sem-tesseract'));
+        }
+        return root.Tesseract.recognize(dataUrl, 'por', {
+            logger: function (mensagem) {
+                if (!aoProgresso) return;
+                var texto = textoProgresso(mensagem);
+                if (texto) aoProgresso(texto);
             }
-            return root.Tesseract.recognize(dataUrl, 'por', {
-                logger: function (mensagem) {
-                    if (!aoProgresso) return;
-                    var texto = textoProgresso(mensagem);
-                    if (texto) aoProgresso(texto);
-                }
-            }).then(function (res) {
-                var data = (res && res.data) || {};
+        }).then(function (res) {
+            return (res && res.data) || {};
+        });
+    }
+
+    function lerTipo(arquivo, tipo, aoProgresso) {
+        return preprocessarImagem(arquivo, tipo).then(function (dataUrl) {
+            return reconhecerImagem(dataUrl, aoProgresso).then(function (data) {
                 var lido = tipo === 'cliente' ? parsearPedidoCliente(data) : parsearTabelaFrinense(data);
                 lido.tipo = tipo === 'cliente' ? 'cliente' : 'frinense';
                 return lido;
+            });
+        });
+    }
+
+    function ler(arquivo, tipo, aoProgresso) {
+        if (aoProgresso) aoProgresso('Preparando imagem...');
+        if (tipo === 'cliente' || tipo === 'frinense') return lerTipo(arquivo, tipo, aoProgresso);
+        return preprocessarImagem(arquivo, 'cliente').then(function (dataUrl) {
+            return reconhecerImagem(dataUrl, aoProgresso).then(function (data) {
+                var deteccao = detectarTipoImagem(data);
+                if (deteccao.ambigua || !deteccao.tipo) {
+                    return {
+                        tipo: null,
+                        ambigua: true,
+                        deteccao: deteccao,
+                        ocr: data
+                    };
+                }
+                if (deteccao.tipo === 'frinense') {
+                    if (aoProgresso) aoProgresso('Lendo tabela Frinense...');
+                    return lerTipo(arquivo, 'frinense', aoProgresso).then(function (lido) {
+                        lido.deteccao = deteccao;
+                        return lido;
+                    });
+                }
+                var pedido = parsearPedidoCliente(data);
+                pedido.tipo = 'cliente';
+                pedido.deteccao = deteccao;
+                return pedido;
             });
         });
     }
@@ -1152,6 +1270,7 @@
         preprocessarImagem: preprocessarImagem,
         parsearTabelaFrinense: parsearTabelaFrinense,
         parsearPedidoCliente: parsearPedidoCliente,
+        detectarTipoImagem: detectarTipoImagem,
         ler: ler,
         textoProgresso: textoProgresso
     };

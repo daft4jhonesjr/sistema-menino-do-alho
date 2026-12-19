@@ -14,6 +14,12 @@
     var salvando = false;
     var lendo = false;
     var textoOverlayOriginal = '';
+    var frinenseCarregado = false;
+    var clienteCarregado = false;
+    var vaziosExpandidos = false;
+    var pedidosIgnorados = [];
+    var arquivoPendente = null;
+    var cortesExpandidos = {};
 
     var CLASSE_DIFF_POS = 'inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300';
     var CLASSE_DIFF_NEG = 'inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400';
@@ -409,6 +415,197 @@
         return 'Leitura concluída: ' + qtd + ' preços preenchidos. Confira os valores e clique em Salvar Alterações.';
     }
 
+    function campoClienteVazio(input) {
+        return campoFrinenseVazio(input);
+    }
+
+    function temPrecoNoLado(lado) {
+        var inputs = document.querySelectorAll('[data-lado="' + lado + '"]');
+        var i;
+        for (i = 0; i < inputs.length; i++) {
+            if (parsePreco(inputs[i].value) != null) return true;
+        }
+        return false;
+    }
+
+    function atualizarEstadosCarga() {
+        var data = document.getElementById('pf-data');
+        frinenseCarregado = !!(data && data.value) || temPrecoNoLado('frinense');
+        clienteCarregado = temPrecoNoLado('cliente');
+    }
+
+    function chaveCorte(secao, corte) {
+        return secao + '|' + corte;
+    }
+
+    function linhaEmRevisao(tr) {
+        return tr && tr.getAttribute('data-revisao') === '1';
+    }
+
+    function corteTemRevisao(secao, corte) {
+        var linhas = document.querySelectorAll('tr[data-secao="' + secao + '"][data-corte="' + corte + '"][data-emb]');
+        var i;
+        for (i = 0; i < linhas.length; i++) {
+            if (linhaEmRevisao(linhas[i])) return true;
+        }
+        return false;
+    }
+
+    function corteClienteVazio(secao, corte) {
+        var linhas = document.querySelectorAll('tr[data-secao="' + secao + '"][data-corte="' + corte + '"][data-emb]');
+        var i;
+        for (i = 0; i < linhas.length; i++) {
+            var input = linhas[i].querySelector('[data-lado="cliente"]');
+            if (!campoClienteVazio(input)) return false;
+        }
+        return linhas.length > 0;
+    }
+
+    function ignoradoSemDestino() {
+        var i;
+        for (i = 0; i < pedidosIgnorados.length; i++) {
+            if (!pedidosIgnorados[i].corte) return true;
+        }
+        return false;
+    }
+
+    function mostrarLinha(tr, visivel) {
+        if (!tr) return;
+        if (visivel) tr.classList.remove('hidden');
+        else tr.classList.add('hidden');
+    }
+
+    function aplicarMinimizacaoClienteVazios() {
+        atualizarEstadosCarga();
+        var cabecalhos = document.querySelectorAll('tr[data-corte-cabecalho]');
+        var linhas = document.querySelectorAll('tr[data-secao][data-emb]');
+        var i;
+        var podeMinimizar = frinenseCarregado && clienteCarregado && !vaziosExpandidos && !ignoradoSemDestino();
+        for (i = 0; i < linhas.length; i++) mostrarLinha(linhas[i], true);
+        for (i = 0; i < cabecalhos.length; i++) {
+            var botao = cabecalhos[i].querySelector('[data-expandir-corte]');
+            var selo = cabecalhos[i].querySelector('[data-minimizado-corte]');
+            if (botao) botao.textContent = '▾';
+            if (selo) selo.classList.add('hidden');
+        }
+        if (!podeMinimizar) return;
+        for (i = 0; i < cabecalhos.length; i++) {
+            var cab = cabecalhos[i];
+            var secao = cab.getAttribute('data-secao');
+            var corte = cab.getAttribute('data-corte');
+            var chave = chaveCorte(secao, corte);
+            var blocoVazio = corteClienteVazio(secao, corte);
+            var revisao = corteTemRevisao(secao, corte);
+            var expandido = !!cortesExpandidos[chave];
+            var doCorte = document.querySelectorAll('tr[data-secao="' + secao + '"][data-corte="' + corte + '"][data-emb]');
+            var j;
+            var botaoCorte = cab.querySelector('[data-expandir-corte]');
+            var seloCorte = cab.querySelector('[data-minimizado-corte]');
+            if (blocoVazio && !revisao && !expandido) {
+                for (j = 0; j < doCorte.length; j++) mostrarLinha(doCorte[j], false);
+                if (botaoCorte) botaoCorte.textContent = '▸';
+                if (seloCorte) seloCorte.classList.remove('hidden');
+                continue;
+            }
+            if (botaoCorte) botaoCorte.textContent = revisao || expandido || !blocoVazio ? '▾' : '▸';
+            if (revisao || expandido) continue;
+            for (j = 0; j < doCorte.length; j++) {
+                var tr = doCorte[j];
+                var cliente = tr.querySelector('[data-lado="cliente"]');
+                if (campoClienteVazio(cliente) && !linhaEmRevisao(tr)) mostrarLinha(tr, false);
+            }
+        }
+    }
+
+    function marcarRevisaoIgnorados() {
+        var linhas = document.querySelectorAll('tr[data-secao][data-emb]');
+        var i, j;
+        for (i = 0; i < linhas.length; i++) linhas[i].removeAttribute('data-revisao');
+        for (i = 0; i < pedidosIgnorados.length; i++) {
+            var item = pedidosIgnorados[i];
+            if (!item.corte) continue;
+            for (j = 0; j < linhas.length; j++) {
+                var tr = linhas[j];
+                if (tr.getAttribute('data-corte') !== item.corte) continue;
+                if (item.secao && tr.getAttribute('data-secao') !== item.secao) continue;
+                if (item.embalagem && tr.getAttribute('data-emb') !== item.embalagem) continue;
+                var input = tr.querySelector('[data-lado="cliente"]');
+                if (!campoClienteVazio(input) && item.embalagem) continue;
+                tr.setAttribute('data-revisao', '1');
+            }
+        }
+    }
+
+    function mostrarPedidosIgnorados() {
+        var caixa = document.getElementById('pf-alerta-ignorados');
+        var lista = document.getElementById('pf-alerta-ignorados-lista');
+        if (!caixa || !lista) return;
+        lista.innerHTML = '';
+        if (!pedidosIgnorados.length) {
+            caixa.classList.add('hidden');
+            return;
+        }
+        var i;
+        for (i = 0; i < pedidosIgnorados.length; i++) {
+            var item = pedidosIgnorados[i];
+            var li = document.createElement('li');
+            var nome = item.descricao || item.texto || 'Item sem descrição';
+            li.textContent = nome + (item.motivo ? ' — ' + item.motivo : '');
+            lista.appendChild(li);
+        }
+        caixa.classList.remove('hidden');
+        if (window.lucide && lucide.createIcons) lucide.createIcons();
+    }
+
+    function abrirModalTipo(aberto) {
+        var modal = document.getElementById('pf-modal-tipo');
+        if (!modal) return;
+        if (aberto) modal.classList.remove('hidden');
+        else modal.classList.add('hidden');
+    }
+
+    function concluirLeitura(data) {
+        data = data || {};
+        if (data.ambigua || !data.tipo) {
+            overlay(false);
+            travar(false);
+            lendo = false;
+            abrirModalTipo(true);
+            mostrarAviso('Não deu para saber se a imagem é a tabela Frinense ou o pedido do cliente. Escolha o destino.', 'aviso');
+            return;
+        }
+        aplicarLeitura(data);
+        if (data.tipo === 'frinense') frinenseCarregado = true;
+        if (data.tipo === 'cliente') {
+            clienteCarregado = true;
+            pedidosIgnorados = data.pedidos_ignorados || [];
+            vaziosExpandidos = false;
+            cortesExpandidos = {};
+            marcarRevisaoIgnorados();
+            mostrarPedidosIgnorados();
+        }
+        aplicarMinimizacaoClienteVazios();
+        var qtd = data.celulas || 0;
+        var semPreco = data.sem_preco || [];
+        var lado = data.tipo === 'cliente' ? 'pedido do cliente' : 'tabela Frinense';
+        if (qtd > 0) {
+            var avisoOk = textoLeitura(qtd) + ' Destino: ' + lado + '.';
+            if (data.tipo === 'cliente' && (semPreco.length || pedidosIgnorados.length)) {
+                avisoOk += ' Há itens para conferir no alerta de pedido ignorado.';
+            }
+            mostrarAviso(avisoOk, (data.tipo === 'cliente' && pedidosIgnorados.length) ? 'aviso' : 'ok');
+        } else if (data.tipo === 'cliente' && pedidosIgnorados.length) {
+            mostrarAviso('Nenhum preço seguro foi preenchido. Confira os itens ignorados no alerta.', 'aviso');
+        } else if (data.data_tabela || data.cliente_nome) {
+            mostrarAviso(
+                'Leitura concluída, mas nenhum preço foi reconhecido. Confira o que foi preenchido e complete o restante na mão.',
+                'aviso'
+            );
+        } else {
+            mostrarAviso('Nenhum preço reconhecido nessa foto. Os campos continuam editáveis.', 'aviso');
+        }
+    }
+
     function lerImagem(arquivo, tipo) {
         if (ocupado()) return;
         var leitor = window.LeitorPrecosFrinense;
@@ -419,32 +616,12 @@
             );
             return;
         }
+        arquivoPendente = arquivo;
         lendo = true;
         travar(true);
         definirProgresso('Preparando imagem...');
-        leitor.ler(arquivo, tipo, definirProgresso).then(function (data) {
-            aplicarLeitura(data || {});
-            var qtd = (data && data.celulas) || 0;
-            var semPreco = (data && data.sem_preco) || [];
-            if (qtd > 0) {
-                var avisoOk = textoLeitura(qtd);
-                if (tipo === 'cliente' && semPreco.length) {
-                    avisoOk += ' ' + semPreco.length + (semPreco.length === 1 ? ' item lido sem preço seguro: ' : ' itens lidos sem preço seguro: ') + semPreco.join(', ') + ' — confira manualmente ou veja o Console';
-                }
-                mostrarAviso(avisoOk, semPreco.length && tipo === 'cliente' ? 'aviso' : 'ok');
-            } else if (tipo === 'cliente' && semPreco.length) {
-                mostrarAviso(
-                    semPreco.length + (semPreco.length === 1 ? ' item lido sem preço seguro: ' : ' itens lidos sem preço seguro: ') + semPreco.join(', ') + ' — confira manualmente ou veja o Console',
-                    'aviso'
-                );
-            } else if (data && (data.data_tabela || data.cliente_nome)) {
-                mostrarAviso(
-                    'Leitura concluída, mas nenhum preço foi reconhecido. Confira o que foi preenchido e complete o restante na mão.',
-                    'aviso'
-                );
-            } else {
-                mostrarAviso('Nenhum preço reconhecido nessa foto. Os campos continuam editáveis.', 'aviso');
-            }
+        leitor.ler(arquivo, tipo || 'auto', definirProgresso).then(function (data) {
+            concluirLeitura(data || {});
         }).catch(function () {
             mostrarAviso(
                 'Não foi possível ler essa imagem. Tente outra foto ou preencha os campos na mão.',
@@ -476,6 +653,8 @@
         preencherLado('cliente', boot.dados_cliente || {}, false);
         espelhar1kgAoCarregar();
         recalcularTudo();
+        atualizarEstadosCarga();
+        aplicarMinimizacaoClienteVazios();
 
         var form = document.getElementById('form-precos-frinense');
         if (form) {
@@ -488,6 +667,16 @@
         var tabelas = document.getElementById('pf-tabelas');
         if (tabelas) {
             tabelas.addEventListener('click', function (ev) {
+                var expandir = ev.target.closest ? ev.target.closest('[data-expandir-corte]') : null;
+                if (expandir) {
+                    var cab = expandir.closest('tr[data-corte-cabecalho]');
+                    if (!cab) return;
+                    var chave = chaveCorte(cab.getAttribute('data-secao'), cab.getAttribute('data-corte'));
+                    cortesExpandidos[chave] = !cortesExpandidos[chave];
+                    if (cortesExpandidos[chave]) vaziosExpandidos = false;
+                    aplicarMinimizacaoClienteVazios();
+                    return;
+                }
                 var btn = ev.target.closest ? ev.target.closest('[data-modo-val]') : null;
                 if (!btn) return;
                 var box = btn.closest('[data-modo]');
@@ -501,6 +690,17 @@
                 var tr = ev.target.closest ? ev.target.closest('tr[data-secao]') : null;
                 if (tr) atualizarLinha(tr);
                 espelhar1kgDaLinha(tr && ev.target.getAttribute('data-lado') === 'frinense' ? tr : null, false);
+                if (ev.target.getAttribute && ev.target.getAttribute('data-lado') === 'cliente') {
+                    pedidosIgnorados = pedidosIgnorados.filter(function (item) {
+                        if (!item.corte || !item.embalagem || !tr) return true;
+                        if (tr.getAttribute('data-corte') !== item.corte) return true;
+                        if (item.secao && tr.getAttribute('data-secao') !== item.secao) return true;
+                        if (tr.getAttribute('data-emb') !== item.embalagem) return true;
+                        return campoClienteVazio(ev.target);
+                    });
+                    marcarRevisaoIgnorados();
+                    mostrarPedidosIgnorados();
+                }
             });
             tabelas.addEventListener('change', function (ev) {
                 var tr = ev.target.closest ? ev.target.closest('tr[data-secao]') : null;
@@ -516,24 +716,44 @@
                 var tr = alvo.closest ? alvo.closest('tr[data-secao]') : null;
                 if (tr) atualizarLinha(tr);
                 if (lado === 'frinense') sincronizar1kgFormatado(tr);
+                aplicarMinimizacaoClienteVazios();
             });
         }
 
-        function ligarArquivo(idBotao, idInput, tipo) {
-            var botao = document.getElementById(idBotao);
-            var input = document.getElementById(idInput);
-            if (!botao || !input) return;
-            botao.addEventListener('click', function () {
-                if (!ocupado()) input.click();
+        var botaoImagem = document.getElementById('pf-btn-imagem');
+        var inputImagem = document.getElementById('pf-arquivo');
+        if (botaoImagem && inputImagem) {
+            botaoImagem.addEventListener('click', function () {
+                if (!ocupado()) inputImagem.click();
             });
-            input.addEventListener('change', function () {
-                var arquivo = input.files && input.files[0];
-                input.value = '';
-                if (arquivo) lerImagem(arquivo, tipo);
+            inputImagem.addEventListener('change', function () {
+                var arquivo = inputImagem.files && inputImagem.files[0];
+                inputImagem.value = '';
+                if (arquivo) lerImagem(arquivo, 'auto');
             });
         }
-        ligarArquivo('pf-btn-frinense', 'pf-arquivo-frinense', 'frinense');
-        ligarArquivo('pf-btn-cliente', 'pf-arquivo-cliente', 'cliente');
+        var escolherFrinense = document.getElementById('pf-escolher-frinense');
+        var escolherCliente = document.getElementById('pf-escolher-cliente');
+        if (escolherFrinense) {
+            escolherFrinense.addEventListener('click', function () {
+                abrirModalTipo(false);
+                if (arquivoPendente) lerImagem(arquivoPendente, 'frinense');
+            });
+        }
+        if (escolherCliente) {
+            escolherCliente.addEventListener('click', function () {
+                abrirModalTipo(false);
+                if (arquivoPendente) lerImagem(arquivoPendente, 'cliente');
+            });
+        }
+        var botaoVazios = document.getElementById('pf-btn-vazios');
+        if (botaoVazios) {
+            botaoVazios.addEventListener('click', function () {
+                vaziosExpandidos = !vaziosExpandidos;
+                if (vaziosExpandidos) cortesExpandidos = {};
+                aplicarMinimizacaoClienteVazios();
+            });
+        }
     }
 
     if (document.readyState === 'loading') {

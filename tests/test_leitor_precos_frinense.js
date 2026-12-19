@@ -119,6 +119,12 @@ assert.strictEqual(cliente.dados.maxbeef.DIANTEIRO['6x5kg'].valor, 29);
 assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['6x5kg'].valor, 12.5);
 assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['1x30kg'], undefined);
 assert.ok(cliente.celulas >= 9);
+assert.strictEqual(cliente.pedidos_ignorados.length, 0);
+assert.strictEqual(leitor.detectarTipoImagem(pedido).tipo, 'cliente');
+assert.strictEqual(leitor.detectarTipoImagem(tabela()).tipo, 'frinense');
+assert.strictEqual(leitor.detectarTipoImagem({
+    text: 'Empresa: JNS\nBruto Unit\nCharque 1kg Dianteiro\n1x30kg 3x10kg 6x5kg',
+}).ambigua, true);
 
 const semQuatroCasas = leitor.parsearPedidoCliente({
     lines: [linha('Charque Kg Dianteiro 10,00 44,50 445,00', 20)],
@@ -369,6 +375,16 @@ const soQuant = leitor.parsearPedidoCliente({
 assert.strictEqual(soQuant.dados.jerkedbeef, undefined);
 assert.deepStrictEqual(soQuant.sem_preco, ['Charque 1kg Dianteiro']);
 assert.ok(soQuant.diagnostico[0].motivoDescarte);
+assert.strictEqual(soQuant.pedidos_ignorados.length, 1);
+assert.strictEqual(soQuant.pedidos_ignorados[0].corte, 'DIANTEIRO');
+assert.strictEqual(soQuant.pedidos_ignorados[0].embalagem, '1kg');
+
+const corteDesconhecido = leitor.parsearPedidoCliente({
+    lines: [linha('Charque Especial Sem Corte 10,000 20,0000 200,00', 20)],
+});
+assert.strictEqual(corteDesconhecido.dados.jerkedbeef, undefined);
+assert.strictEqual(corteDesconhecido.pedidos_ignorados.length, 1);
+assert.strictEqual(corteDesconhecido.pedidos_ignorados[0].corte, null);
 
 assert.strictEqual(
     leitor.textoProgresso({ status: 'recognizing text', progress: 0.65 }),

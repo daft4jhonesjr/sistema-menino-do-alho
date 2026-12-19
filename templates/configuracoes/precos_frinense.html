@@ -6,6 +6,8 @@
     #pf-tabelas td { vertical-align: top; }
     .pf-flash-frinense { outline: 2px solid #34d399; outline-offset: 1px; }
     .pf-flash-cliente { outline: 2px solid #fb923c; outline-offset: 1px; }
+    tr[data-revisao="1"] { background: #fffbeb; }
+    tr[data-revisao="1"] td { box-shadow: inset 3px 0 0 #f59e0b; }
 </style>
 {% endblock %}
 {% block content %}
@@ -39,18 +41,41 @@
             </div>
 
             <div class="flex flex-col sm:flex-row flex-wrap gap-2 mt-4">
-                <input type="file" id="pf-arquivo-frinense" accept="image/*" class="sr-only">
-                <input type="file" id="pf-arquivo-cliente" accept="image/*" class="sr-only">
-                <button type="button" id="pf-btn-frinense" data-pf-acao class="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-md transition-colors">
+                <input type="file" id="pf-arquivo" accept="image/*" class="sr-only">
+                <button type="button" id="pf-btn-imagem" data-pf-acao class="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-md transition-colors">
                     <i data-lucide="image" class="w-4 h-4"></i>
-                    Ler Foto da Tabela Frinense
-                </button>
-                <button type="button" id="pf-btn-cliente" data-pf-acao class="inline-flex items-center gap-2 px-4 py-2 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 text-sm font-medium rounded-md hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors">
-                    <i data-lucide="image" class="w-4 h-4"></i>
-                    Ler Foto do Pedido do Cliente
+                    Importar Imagem (Frinense / Pedido Cliente)
                 </button>
             </div>
         </section>
+
+    <div id="pf-alerta-ignorados" class="hidden mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="alert">
+        <div class="flex items-start gap-2">
+            <i data-lucide="alert-triangle" class="w-5 h-5 shrink-0"></i>
+            <div>
+                <p class="font-semibold">Pedido ignorado: confira estes itens na mão antes de salvar.</p>
+                <ul id="pf-alerta-ignorados-lista" class="list-disc pl-5 mt-2"></ul>
+            </div>
+        </div>
+    </div>
+
+    <div id="pf-modal-tipo" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60" role="dialog" aria-modal="true" aria-labelledby="pf-modal-tipo-titulo">
+        <div class="w-full max-w-md rounded-xl bg-white dark:bg-gray-800 shadow-xl p-6">
+            <h3 id="pf-modal-tipo-titulo" class="text-lg font-bold text-gray-900 dark:text-white mb-2">Qual imagem você enviou?</h3>
+            <p class="text-sm text-gray-600 dark:text-gray-400 mb-4">A leitura não distinguiu com segurança a tabela Frinense do pedido do cliente. Escolha o destino para preencher o lado certo.</p>
+            <div class="flex flex-col sm:flex-row gap-2">
+                <button type="button" id="pf-escolher-frinense" class="inline-flex items-center justify-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-md">Tabela Frinense</button>
+                <button type="button" id="pf-escolher-cliente" class="inline-flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 text-sm font-medium rounded-md">Pedido do Cliente</button>
+            </div>
+        </div>
+    </div>
+
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
+            <p class="text-xs text-gray-500 dark:text-gray-400">Quando a tabela Frinense e o pedido do cliente estão preenchidos, os campos vazios do cliente ficam minimizados.</p>
+            <button type="button" id="pf-btn-vazios" class="inline-flex items-center gap-2 px-3 py-1.5 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 text-xs font-medium rounded-md">
+                Expandir / Minimizar Vazios (Cliente)
+            </button>
+        </div>
 
         <div id="pf-tabelas" class="space-y-6">
             {% for secao in schema.secoes %}
@@ -73,8 +98,12 @@
                         </thead>
                         <tbody class="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
                             {% for corte in secao.cortes %}
-                            <tr class="bg-gray-50 dark:bg-gray-900/50">
-                                <th colspan="4" class="px-3 py-2 text-left text-xs font-semibold text-gray-700 dark:text-gray-200 uppercase tracking-wider">{{ corte.nome }}</th>
+                            <tr class="bg-gray-50 dark:bg-gray-900/50" data-corte-cabecalho data-secao="{{ secao.id }}" data-corte="{{ corte.nome }}">
+                                <th colspan="4" class="px-3 py-2 text-left text-xs font-semibold text-gray-700 dark:text-gray-200 uppercase tracking-wider">
+                                    <button type="button" data-expandir-corte class="mr-1 text-gray-500" aria-label="Expandir ou minimizar {{ corte.nome }}">▾</button>
+                                    {{ corte.nome }}
+                                    <span data-minimizado-corte class="hidden ml-2 font-medium normal-case text-gray-500">Minimizado (sem pedido)</span>
+                                </th>
                             </tr>
                             {% for emb in corte.embalagens %}
                             <tr class="hover:bg-emerald-50 dark:hover:bg-emerald-900/20" data-secao="{{ secao.id }}" data-corte="{{ corte.nome }}" data-emb="{{ emb.id }}">
