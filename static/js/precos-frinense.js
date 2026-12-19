@@ -782,11 +782,12 @@
             resumo.frinenseNesteLote ? 'carregada' : 'não enviada neste lote',
             false
         ));
+        var itensCliente = resumo.clienteCelulas || 0;
         cards.appendChild(criarCardResumo(
-            'Cliente',
-            String(resumo.clienteCelulas || 0),
+            'Itens do cliente',
+            String(itensCliente),
             resumo.clienteNesteLote
-                ? ((resumo.clienteCelulas || 0) === 1 ? '1 pedido/item preenchido' : (resumo.clienteCelulas || 0) + ' pedidos/itens preenchidos')
+                ? (itensCliente === 1 ? '1 item preenchido' : itensCliente + ' itens preenchidos')
                 : 'não enviado neste lote',
             false
         ));
