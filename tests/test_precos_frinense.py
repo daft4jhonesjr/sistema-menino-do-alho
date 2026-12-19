@@ -241,6 +241,7 @@ class TestPrecoFrinense(unittest.TestCase):
         leitor = (_RAIZ / 'static' / 'js' / 'leitor_precos_frinense.js').read_text(encoding='utf-8')
         self.assertIn('parsearTabelaFrinense', leitor)
         self.assertIn('parsearPedidoCliente', leitor)
+        self.assertIn('normalizarCorteCliente', leitor)
         self.assertIn('ordemCliente', leitor)
         self.assertIn('Tesseract.recognize', leitor)
         pagina_js = (_RAIZ / 'static' / 'js' / 'precos-frinense.js').read_text(encoding='utf-8')

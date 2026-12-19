@@ -429,6 +429,67 @@ assert.strictEqual(ordemPorY.pedidos_ignorados.length, 1);
 assert.strictEqual(ordemPorY.pedidos_ignorados[0].corte, 'CUPIM');
 assert.strictEqual(ordemPorY.pedidos_ignorados[0].embalagem, '1kg');
 
+const aliasesCliente = leitor.parsearPedidoCliente({
+    lines: [
+        linha('Charque Kg DT 9,000 42,2000 379,80', 20),
+        linha('Charque 1kg DT. 4,000 44,5000 178,00', 40),
+        linha('Charque Kg DIANT 8,000 41,0000 328,00', 60),
+        linha('Charque Kg PONT 6,000 34,2000 205,20', 80),
+        linha('Charque Kg P.A. 5,000 33,1000 165,50', 100),
+        linha('Charque 500g (LP) 80,000 23,0500 1.844,00', 120),
+        linha('Charque 500g LARG. PLANT 70,000 22,8000 1.596,00', 140),
+        linha('Charque 1kg LAG. PLANO 2,000 49,6000 99,20', 160),
+        linha('Charque 1kg LARG. PLANO 3,000 48,5000 145,50', 180),
+        linha('Charque Kg Traseiro 8,000 43,8000 350,40', 200),
+        linha('Charque Kg Cupim 10,000 36,0000 360,00', 220),
+        linha('Charque Kg Paleta 4,000 27,0000 108,00', 240),
+    ],
+});
+assert.strictEqual(aliasesCliente.dados.jerkedbeef.DIANTEIRO['6x5kg'].valor, 41);
+assert.strictEqual(aliasesCliente.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 44.5);
+assert.strictEqual(aliasesCliente.dados.jerkedbeef['PONTA DE AGULHA']['6x5kg'].valor, 33.1);
+assert.strictEqual(aliasesCliente.dados.jerkedbeef['LAGARTO PLANO']['20x500g'].valor, 22.8);
+assert.strictEqual(aliasesCliente.dados.jerkedbeef['LAGARTO PLANO']['20x500g'].modo, 'pacote');
+assert.strictEqual(aliasesCliente.dados.jerkedbeef['LAGARTO PLANO']['1kg'].valor, 48.5);
+assert.strictEqual(aliasesCliente.dados.jerkedbeef.TRASEIRO['6x5kg'].valor, 43.8);
+assert.strictEqual(aliasesCliente.dados.jerkedbeef.CUPIM['6x5kg'].valor, 36);
+assert.strictEqual(aliasesCliente.dados.jerkedbeef['COXÃO PALETA']['6x5kg'].valor, 27);
+assert.strictEqual(aliasesCliente.pedidos_ignorados.length, 0);
+assert.ok(aliasesCliente.celulas >= 8);
+assert.ok(aliasesCliente.diagnostico.some(function (item) {
+    return /DT/.test(item.textoLinha) && item.corte === 'DIANTEIRO';
+}));
+assert.ok(aliasesCliente.diagnostico.some(function (item) {
+    return /DIANT/.test(item.textoLinha) && item.corte === 'DIANTEIRO';
+}));
+assert.ok(aliasesCliente.diagnostico.some(function (item) {
+    return /PONT/.test(item.textoLinha) && item.corte === 'PONTA DE AGULHA';
+}));
+assert.ok(aliasesCliente.diagnostico.some(function (item) {
+    return /P\.A\./.test(item.textoLinha) && item.corte === 'PONTA DE AGULHA';
+}));
+assert.ok(aliasesCliente.diagnostico.some(function (item) {
+    return /\(LP\)/.test(item.textoLinha) && item.corte === 'LAGARTO PLANO';
+}));
+assert.ok(aliasesCliente.diagnostico.some(function (item) {
+    return /LARG\. PLANT/.test(item.textoLinha) && item.corte === 'LAGARTO PLANO';
+}));
+assert.ok(aliasesCliente.diagnostico.some(function (item) {
+    return /LAG\. PLANO/.test(item.textoLinha) && item.corte === 'LAGARTO PLANO';
+}));
+assert.ok(aliasesCliente.diagnostico.some(function (item) {
+    return /LARG\. PLANO/.test(item.textoLinha) && item.corte === 'LAGARTO PLANO';
+}));
+assert.ok(aliasesCliente.ordemCliente.some(function (item) {
+    return item.corte === 'DIANTEIRO' && item.embalagem === '6x5kg';
+}));
+assert.ok(aliasesCliente.ordemCliente.some(function (item) {
+    return item.corte === 'PONTA DE AGULHA' && item.embalagem === '6x5kg';
+}));
+assert.ok(aliasesCliente.ordemCliente.some(function (item) {
+    return item.corte === 'LAGARTO PLANO' && item.embalagem === '20x500g';
+}));
+
 assert.strictEqual(
     leitor.textoProgresso({ status: 'recognizing text', progress: 0.65 }),
     'Lendo imagem... 65%'

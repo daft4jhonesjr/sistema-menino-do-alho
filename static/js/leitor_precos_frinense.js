@@ -498,6 +498,33 @@
         return { data_tabela: dataTabela, dados: dados, celulas: celulas };
     }
 
+    function normalizarCorteCliente(textoLinha) {
+        return String(textoLinha || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toUpperCase()
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function cortePorAliasCliente(texto) {
+        var s = normalizarCorteCliente(texto);
+        if (!s) return null;
+        if (/\bDT\.?\b/.test(s) || /\bDIANT\.?\b/.test(s)) return 'DIANTEIRO';
+        if (/\bP\.?A\.?\b/.test(s) || /\bPONT\b/.test(s)) return 'PONTA DE AGULHA';
+        if (
+            /\(LP\)/.test(s) ||
+            /\bLP\b/.test(s) ||
+            /\bL\.P\.?\b/.test(s) ||
+            /LARG\.?\s*PLANT\.?/.test(s) ||
+            /LAG\.?\s*PLANO/.test(s) ||
+            /LARG\.?\s*PLANO/.test(s)
+        ) {
+            return 'LAGARTO PLANO';
+        }
+        return null;
+    }
+
     function corteCliente(texto) {
         var s = norm(texto);
         if (!s) return null;
@@ -521,6 +548,7 @@
         } else if (s.indexOf('TRASEIRO') >= 0) {
             corte = 'TRASEIRO';
         }
+        if (!corte) corte = cortePorAliasCliente(texto);
         if (!corte) return null;
         var secao = 'jerkedbeef';
         if (EMBALAGENS.maxbeef[corte] && (maxbeef || !EMBALAGENS.jerkedbeef[corte])) secao = 'maxbeef';
