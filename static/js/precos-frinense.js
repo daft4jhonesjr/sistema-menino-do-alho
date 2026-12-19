@@ -22,6 +22,10 @@
     var cortesExpandidos = {};
     var escolhaTipoPendente = null;
     var loteEmAndamento = false;
+    var ordemCliente = [];
+    var ordemCortesCliente = [];
+    var ordemPadrao = { cortes: [], itens: [] };
+    var ordemAtual = 'frinense';
 
     var CLASSE_DIFF_POS = 'inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300';
     var CLASSE_DIFF_NEG = 'inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400';
@@ -477,6 +481,133 @@
         else tr.classList.add('hidden');
     }
 
+    function capturarOrdemPadrao() {
+        var cortes = [];
+        var itens = [];
+        var cabecalhos = document.querySelectorAll('tr[data-corte-cabecalho]');
+        var linhas = document.querySelectorAll('tr[data-secao][data-emb]');
+        var i;
+        for (i = 0; i < cabecalhos.length; i++) {
+            cortes.push({
+                secao: cabecalhos[i].getAttribute('data-secao'),
+                corte: cabecalhos[i].getAttribute('data-corte'),
+                ordem: cortes.length
+            });
+        }
+        for (i = 0; i < linhas.length; i++) {
+            itens.push({
+                secao: linhas[i].getAttribute('data-secao'),
+                corte: linhas[i].getAttribute('data-corte'),
+                embalagem: linhas[i].getAttribute('data-emb'),
+                ordem: itens.length
+            });
+        }
+        ordemPadrao = { cortes: cortes, itens: itens };
+    }
+
+    function atualizarBotaoOrdem() {
+        var botao = document.getElementById('pf-btn-ordem');
+        if (!botao) return;
+        botao.textContent = ordemAtual === 'cliente' ? 'Ordem: Cliente' : 'Ordem: Frinense';
+        botao.setAttribute('aria-pressed', ordemAtual === 'cliente' ? 'true' : 'false');
+    }
+
+    function coletarBlocos(tbody) {
+        var blocos = [];
+        var atual = null;
+        var filhos = tbody ? Array.prototype.slice.call(tbody.children) : [];
+        var i;
+        for (i = 0; i < filhos.length; i++) {
+            var tr = filhos[i];
+            if (tr.hasAttribute('data-corte-cabecalho')) {
+                atual = {
+                    cab: tr,
+                    secao: tr.getAttribute('data-secao'),
+                    corte: tr.getAttribute('data-corte'),
+                    linhas: []
+                };
+                blocos.push(atual);
+            } else if (atual && tr.getAttribute('data-emb')) {
+                atual.linhas.push(tr);
+            }
+        }
+        return blocos;
+    }
+
+    function ordenarLinhasDoBloco(bloco, itensPreferidos, itensPadrao) {
+        var mapa = {};
+        var i;
+        for (i = 0; i < bloco.linhas.length; i++) {
+            mapa[bloco.linhas[i].getAttribute('data-emb')] = bloco.linhas[i];
+        }
+        var saida = [];
+        var usados = {};
+        function empurrar(emb) {
+            if (!emb || usados[emb] || !mapa[emb]) return;
+            usados[emb] = true;
+            saida.push(mapa[emb]);
+        }
+        for (i = 0; i < itensPreferidos.length; i++) {
+            var item = itensPreferidos[i];
+            if (item.secao !== bloco.secao || item.corte !== bloco.corte) continue;
+            empurrar(item.embalagem);
+        }
+        for (i = 0; i < itensPadrao.length; i++) {
+            var padrao = itensPadrao[i];
+            if (padrao.secao !== bloco.secao || padrao.corte !== bloco.corte) continue;
+            empurrar(padrao.embalagem);
+        }
+        for (i = 0; i < bloco.linhas.length; i++) {
+            empurrar(bloco.linhas[i].getAttribute('data-emb'));
+        }
+        return saida;
+    }
+
+    function reordenarSecao(tbody, cortesPreferidos, itensPreferidos) {
+        if (!tbody) return;
+        var blocos = coletarBlocos(tbody);
+        if (!blocos.length) return;
+        var secao = blocos[0].secao;
+        var mapa = {};
+        var i;
+        for (i = 0; i < blocos.length; i++) mapa[blocos[i].corte] = blocos[i];
+        var sequencia = [];
+        var usados = {};
+        function empurrarCorte(corte) {
+            if (!corte || usados[corte] || !mapa[corte]) return;
+            usados[corte] = true;
+            sequencia.push(mapa[corte]);
+        }
+        for (i = 0; i < cortesPreferidos.length; i++) {
+            if (cortesPreferidos[i].secao !== secao) continue;
+            empurrarCorte(cortesPreferidos[i].corte);
+        }
+        for (i = 0; i < ordemPadrao.cortes.length; i++) {
+            if (ordemPadrao.cortes[i].secao !== secao) continue;
+            empurrarCorte(ordemPadrao.cortes[i].corte);
+        }
+        for (i = 0; i < blocos.length; i++) empurrarCorte(blocos[i].corte);
+        for (i = 0; i < sequencia.length; i++) {
+            var bloco = sequencia[i];
+            tbody.appendChild(bloco.cab);
+            var linhas = ordenarLinhasDoBloco(bloco, itensPreferidos, ordemPadrao.itens);
+            var j;
+            for (j = 0; j < linhas.length; j++) tbody.appendChild(linhas[j]);
+        }
+    }
+
+    function ordenarTabelaPorPedidoCliente() {
+        var usarCliente = ordemAtual === 'cliente' && (ordemCliente.length || ordemCortesCliente.length);
+        var cortes = usarCliente ? ordemCortesCliente : ordemPadrao.cortes;
+        var itens = usarCliente ? ordemCliente : ordemPadrao.itens;
+        var tbodies = document.querySelectorAll('#pf-tabelas tbody');
+        var i;
+        for (i = 0; i < tbodies.length; i++) reordenarSecao(tbodies[i], cortes, itens);
+        atualizarBotaoOrdem();
+        recalcularTudo();
+        aplicarMinimizacaoClienteVazios();
+    }
+
     function aplicarMinimizacaoClienteVazios() {
         atualizarEstadosCarga();
         var cabecalhos = document.querySelectorAll('tr[data-corte-cabecalho]');
@@ -589,6 +720,8 @@
         if (data.tipo === 'cliente') {
             clienteCarregado = true;
             pedidosIgnorados = data.pedidos_ignorados || [];
+            ordemCliente = data.ordemCliente || [];
+            ordemCortesCliente = data.ordemCortes || [];
             vaziosExpandidos = false;
             cortesExpandidos = {};
             marcarRevisaoIgnorados();
@@ -764,7 +897,10 @@
             });
         });
         cadeia.then(function () {
-            aplicarMinimizacaoClienteVazios();
+            if (resumo.clienteNesteLote && (ordemCliente.length || ordemCortesCliente.length)) {
+                ordemAtual = 'cliente';
+            }
+            ordenarTabelaPorPedidoCliente();
             mostrarResumoUpload(resumo);
             var totalPrecos = (resumo.frinenseCelulas || 0) + (resumo.clienteCelulas || 0);
             var avisoFinal = totalPrecos > 0
@@ -815,6 +951,8 @@
         espelhar1kgAoCarregar();
         recalcularTudo();
         atualizarEstadosCarga();
+        capturarOrdemPadrao();
+        atualizarBotaoOrdem();
         aplicarMinimizacaoClienteVazios();
 
         var form = document.getElementById('form-precos-frinense');
@@ -919,6 +1057,17 @@
         if (limparResumo) {
             limparResumo.addEventListener('click', function () {
                 limparResumoUpload();
+            });
+        }
+        var botaoOrdem = document.getElementById('pf-btn-ordem');
+        if (botaoOrdem) {
+            botaoOrdem.addEventListener('click', function () {
+                if (ordemAtual === 'cliente') {
+                    ordemAtual = 'frinense';
+                } else if (ordemCliente.length || ordemCortesCliente.length) {
+                    ordemAtual = 'cliente';
+                }
+                ordenarTabelaPorPedidoCliente();
             });
         }
         var botaoVazios = document.getElementById('pf-btn-vazios');

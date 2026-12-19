@@ -120,6 +120,32 @@ assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['6x5kg'].valor, 12.5);
 assert.strictEqual(cliente.dados.jerkedbeef.DIANTEIRO['1x30kg'], undefined);
 assert.ok(cliente.celulas >= 9);
 assert.strictEqual(cliente.pedidos_ignorados.length, 0);
+assert.deepStrictEqual(
+    cliente.ordemCliente.map(function (item) { return item.secao + '|' + item.corte + '|' + item.embalagem; }),
+    [
+        'jerkedbeef|DIANTEIRO|25x400g',
+        'jerkedbeef|LAGARTO PLANO|20x500g',
+        'jerkedbeef|TRASEIRO|6x5kg',
+        'jerkedbeef|CUPIM|6x5kg',
+        'jerkedbeef|PONTA DE AGULHA|6x5kg',
+        'jerkedbeef|CUPIM|1kg',
+        'jerkedbeef|PEITO/2PELOS|6x5kg',
+        'maxbeef|DIANTEIRO|6x5kg',
+        'jerkedbeef|DIANTEIRO|6x5kg'
+    ]
+);
+assert.deepStrictEqual(
+    cliente.ordemCortes.map(function (item) { return item.secao + '|' + item.corte; }),
+    [
+        'jerkedbeef|DIANTEIRO',
+        'jerkedbeef|LAGARTO PLANO',
+        'jerkedbeef|TRASEIRO',
+        'jerkedbeef|CUPIM',
+        'jerkedbeef|PONTA DE AGULHA',
+        'jerkedbeef|PEITO/2PELOS',
+        'maxbeef|DIANTEIRO'
+    ]
+);
 assert.strictEqual(leitor.detectarTipoImagem(pedido).tipo, 'cliente');
 assert.strictEqual(leitor.detectarTipoImagem(tabela()).tipo, 'frinense');
 assert.strictEqual(leitor.detectarTipoImagem({
@@ -385,6 +411,23 @@ const corteDesconhecido = leitor.parsearPedidoCliente({
 assert.strictEqual(corteDesconhecido.dados.jerkedbeef, undefined);
 assert.strictEqual(corteDesconhecido.pedidos_ignorados.length, 1);
 assert.strictEqual(corteDesconhecido.pedidos_ignorados[0].corte, null);
+assert.deepStrictEqual(corteDesconhecido.ordemCliente, []);
+assert.deepStrictEqual(corteDesconhecido.ordemCortes, []);
+
+const ordemPorY = leitor.parsearPedidoCliente({
+    lines: [
+        linha('Charque Kg Cupim 10,000 36,0000 360,00', 80),
+        linha('Charque 1kg Dianteiro 4,000 44,5000 178,00', 20),
+        linha('Charque 1kg Cupim 4,000', 50),
+    ],
+});
+assert.deepStrictEqual(
+    ordemPorY.ordemCliente.map(function (item) { return item.corte + '|' + item.embalagem; }),
+    ['DIANTEIRO|1kg', 'CUPIM|1kg', 'CUPIM|6x5kg']
+);
+assert.strictEqual(ordemPorY.pedidos_ignorados.length, 1);
+assert.strictEqual(ordemPorY.pedidos_ignorados[0].corte, 'CUPIM');
+assert.strictEqual(ordemPorY.pedidos_ignorados[0].embalagem, '1kg');
 
 assert.strictEqual(
     leitor.textoProgresso({ status: 'recognizing text', progress: 0.65 }),

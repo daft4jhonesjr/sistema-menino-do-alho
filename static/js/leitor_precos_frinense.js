@@ -995,6 +995,48 @@
         dados[secao][corte][emb] = { valor: valor, modo: modo };
     }
 
+    function yDaLinha(linha) {
+        if (!linha) return 0;
+        if (linha.y != null) return linha.y;
+        if (linha.bbox && linha.bbox.y0 != null) return linha.bbox.y0;
+        return 0;
+    }
+
+    function capturarOrdemCliente(preparadas) {
+        var visuais = (preparadas || []).slice().sort(function (a, b) {
+            return yDaLinha(a.linha) - yDaLinha(b.linha);
+        });
+        var ordemCliente = [];
+        var ordemCortes = [];
+        var vistosItem = {};
+        var vistosCorte = {};
+        var i;
+        for (i = 0; i < visuais.length; i++) {
+            var item = visuais[i];
+            if (!item.dest) continue;
+            var chaveCorte = item.dest.secao + '|' + item.dest.corte;
+            if (!vistosCorte[chaveCorte]) {
+                vistosCorte[chaveCorte] = true;
+                ordemCortes.push({
+                    secao: item.dest.secao,
+                    corte: item.dest.corte,
+                    ordem: ordemCortes.length
+                });
+            }
+            if (!item.emb) continue;
+            var chaveItem = chaveCorte + '|' + item.emb;
+            if (vistosItem[chaveItem]) continue;
+            vistosItem[chaveItem] = true;
+            ordemCliente.push({
+                secao: item.dest.secao,
+                corte: item.dest.corte,
+                embalagem: item.emb,
+                ordem: ordemCliente.length
+            });
+        }
+        return { ordemCliente: ordemCliente, ordemCortes: ordemCortes };
+    }
+
     function parsearPedidoCliente(ocrData) {
         var ocr = ocrData || {};
         var linhas = linhasDe(ocr);
@@ -1074,13 +1116,16 @@
         for (i = 0; i < diagnostico.length; i++) {
             if (diagnostico[i].ignorado) pedidosIgnorados.push(diagnostico[i].ignorado);
         }
+        var ordem = capturarOrdemCliente(preparadas);
         return {
             cliente_nome: nome,
             dados: dados,
             celulas: celulas,
             sem_preco: semPreco,
             pedidos_ignorados: pedidosIgnorados,
-            diagnostico: diagnostico
+            diagnostico: diagnostico,
+            ordemCliente: ordem.ordemCliente,
+            ordemCortes: ordem.ordemCortes
         };
     }
 
