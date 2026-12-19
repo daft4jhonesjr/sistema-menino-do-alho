@@ -288,10 +288,8 @@
                             box.setAttribute('data-valor', modo);
                             pintarModo(box);
                         }
-                        if (emb === '20x500g' || emb === '25x400g') {
-                            input.dispatchEvent(new Event('input', { bubbles: true }));
-                            input.dispatchEvent(new Event('change', { bubbles: true }));
-                        }
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                        input.dispatchEvent(new Event('change', { bubbles: true }));
                     }
                 }
             }
@@ -427,8 +425,18 @@
         leitor.ler(arquivo, tipo, definirProgresso).then(function (data) {
             aplicarLeitura(data || {});
             var qtd = (data && data.celulas) || 0;
+            var semPreco = (data && data.sem_preco) || [];
             if (qtd > 0) {
-                mostrarAviso(textoLeitura(qtd), 'ok');
+                var avisoOk = textoLeitura(qtd);
+                if (tipo === 'cliente' && semPreco.length) {
+                    avisoOk += ' ' + semPreco.length + (semPreco.length === 1 ? ' item lido sem preço seguro: ' : ' itens lidos sem preço seguro: ') + semPreco.join(', ') + ' — confira manualmente ou veja o Console';
+                }
+                mostrarAviso(avisoOk, semPreco.length && tipo === 'cliente' ? 'aviso' : 'ok');
+            } else if (tipo === 'cliente' && semPreco.length) {
+                mostrarAviso(
+                    semPreco.length + (semPreco.length === 1 ? ' item lido sem preço seguro: ' : ' itens lidos sem preço seguro: ') + semPreco.join(', ') + ' — confira manualmente ou veja o Console',
+                    'aviso'
+                );
             } else if (data && (data.data_tabela || data.cliente_nome)) {
                 mostrarAviso(
                     'Leitura concluída, mas nenhum preço foi reconhecido. Confira o que foi preenchido e complete o restante na mão.',

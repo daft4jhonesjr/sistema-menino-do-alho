@@ -637,21 +637,15 @@
                 casas: virgula[2].length
             };
         }
-        var ponto = s.match(/^(\d{1,4})\.(\d{4})$/);
-        if (ponto) {
-            return {
-                raw: s,
-                valor: arredondar2(parseFloat(ponto[1] + '.' + ponto[2])),
-                casas: 4
-            };
-        }
-        var ponto2 = s.match(/^(\d{1,3})\.(\d{2})$/);
-        if (ponto2) {
-            return {
-                raw: s,
-                valor: arredondar2(parseFloat(ponto2[1] + '.' + ponto2[2])),
-                casas: 2
-            };
+        if (s.indexOf(',') < 0) {
+            var ponto = s.match(/^(\d{1,4})\.(\d{2,4})$/);
+            if (ponto) {
+                return {
+                    raw: s,
+                    valor: arredondar2(parseFloat(ponto[1] + '.' + ponto[2])),
+                    casas: ponto[2].length
+                };
+            }
         }
         return null;
     }
@@ -668,31 +662,58 @@
         return true;
     }
 
-    function tokensNumericos(linha) {
+    function podeJuntar(esquerda, direita) {
+        var a = limparToken(esquerda);
+        var b = limparToken(direita);
+        if (!a || !b) return false;
+        if (/[.,]$/.test(a) && /^[0-9]{2,4}$/.test(b)) return true;
+        if (/^[0-9]{1,4}$/.test(a) && /^[.,][0-9]{2,4}$/.test(b)) return true;
+        if (/^[0-9]{1,4},[0-9]{2}$/.test(a) && /^0{1,2}$/.test(b)) return true;
+        return false;
+    }
+
+    function tokensDoTexto(texto) {
+        var tokens = [];
+        var re = /\d{1,3}(?:\.\d{3})+,\d{2,4}|\d{1,4}[.,]\s*\d{2,4}|[0-9oOlI]{1,4}[.,]\s*[0-9oOlI]{2,4}/g;
+        var m;
+        var fonte = String(texto || '');
+        while ((m = re.exec(fonte))) empurrarToken(tokens, m[0], null);
+        return tokens;
+    }
+
+    function tokensDasPalavras(linha) {
         var tokens = [];
         var palavras = (linha.words || []).filter(function (p) { return p && p.text && p.bbox; });
         var i;
-        if (palavras.length) {
-            palavras = palavras.slice().sort(function (a, b) { return a.bbox.x0 - b.bbox.x0; });
-            for (i = 0; i < palavras.length; i++) {
-                var atual = palavras[i];
-                var proxima = palavras[i + 1];
-                var junto = null;
-                if (proxima && /[.,]$/.test(limparToken(atual.text)) && /^[0-9oOlI]{2,4}$/.test(limparToken(proxima.text))) {
-                    junto = limparToken(atual.text) + limparToken(proxima.text);
-                }
-                if (junto && empurrarToken(tokens, junto, (centroX(atual) + centroX(proxima)) / 2)) {
+        if (!palavras.length) return tokens;
+        palavras = palavras.slice().sort(function (a, b) { return a.bbox.x0 - b.bbox.x0; });
+        for (i = 0; i < palavras.length; i++) {
+            var atual = palavras[i];
+            var proxima = palavras[i + 1];
+            if (proxima && podeJuntar(atual.text, proxima.text)) {
+                var junto = limparToken(atual.text) + limparToken(proxima.text);
+                if (empurrarToken(tokens, junto, (centroX(atual) + centroX(proxima)) / 2)) {
                     i += 1;
                     continue;
                 }
-                empurrarToken(tokens, atual.text, centroX(atual));
             }
+            empurrarToken(tokens, atual.text, centroX(atual));
         }
-        if (!tokens.length) {
-            var re = /\d{1,3}(?:\.\d{3})+,\d{2,4}|\d{1,4}[.,]\s*\d{2,4}|[0-9oOlI]{1,4}[.,]\s*[0-9oOlI]{2,4}/g;
-            var m;
-            var texto = linha.text || '';
-            while ((m = re.exec(texto))) empurrarToken(tokens, m[0], null);
+        return tokens;
+    }
+
+    function tokensNumericos(linha) {
+        var dasPalavras = tokensDasPalavras(linha);
+        var doTexto = tokensDoTexto(linha.text);
+        var tokens = dasPalavras.length ? dasPalavras.slice() : doTexto;
+        if (dasPalavras.length && doTexto.length) {
+            var i;
+            for (i = 0; i < doTexto.length; i++) {
+                var jaTem = tokens.some(function (t) {
+                    return Math.abs(t.valor - doTexto[i].valor) < 0.001 && t.casas === doTexto[i].casas;
+                });
+                if (!jaTem) tokens.push(doTexto[i]);
+            }
         }
         if (tokens.length && tokens.every(function (t) { return t.xCenter != null; })) {
             tokens.sort(function (a, b) { return a.xCenter - b.xCenter; });
@@ -710,18 +731,25 @@
         return saida;
     }
 
-    function caixaPalavra(palavra) {
+    function mediana(valores) {
+        var lista = valores.slice().sort(function (a, b) { return a - b; });
+        var meio = Math.floor(lista.length / 2);
+        if (!lista.length) return null;
+        if (lista.length % 2) return lista[meio];
+        return (lista[meio - 1] + lista[meio]) / 2;
+    }
+
+    function faixaEntre(esquerda, centro, direita) {
         return {
-            x0: palavra.bbox.x0,
-            x1: palavra.bbox.x1,
-            xCenter: centroX(palavra),
-            y: centroY(palavra)
+            centro: centro,
+            min: (esquerda + centro) / 2,
+            max: (centro + direita) / 2
         };
     }
 
-    function mapearFaixaBrutoUnit(linhas) {
+    function colunasDoCabecalho(linhas) {
         var palavras = palavrasDoPedido(linhas);
-        if (!palavras.length) return null;
+        if (!palavras.length) return { colunas: null, cabecalhos: 0 };
         var grupos = [];
         var i, j;
         palavras.sort(function (a, b) { return centroY(a) - centroY(b) || a.bbox.x0 - b.bbox.x0; });
@@ -734,28 +762,28 @@
             }
             grupo.palavras.push(palavras[i]);
         }
+        var melhor = 0;
         for (i = 0; i < grupos.length; i++) {
-            var faixa = faixaDoGrupo(grupos[i].palavras);
-            if (faixa) return faixa;
+            var lido = cabecalhosDoGrupo(grupos[i].palavras);
+            if (lido.cabecalhos > melhor) melhor = lido.cabecalhos;
+            if (lido.colunas) return lido;
         }
-        return null;
+        return { colunas: null, cabecalhos: melhor };
     }
 
-    function faixaDoGrupo(palavras) {
+    function cabecalhosDoGrupo(palavras) {
         var quant = null;
         var unit = null;
         var total = null;
         var i, j;
         for (i = 0; i < palavras.length; i++) {
             var nome = norm(palavras[i].text);
-            if (!quant && (nome === 'QUANT' || nome === 'QTD' || nome.indexOf('QUANT') === 0)) {
-                quant = caixaPalavra(palavras[i]);
-            }
+            if (!quant && (nome === 'QUANT' || nome === 'QTD' || nome.indexOf('QUANT') === 0)) quant = centroX(palavras[i]);
         }
         for (i = 0; i < palavras.length; i++) {
             var rotulo = norm(palavras[i].text);
             if (rotulo !== 'UNIT' && rotulo !== 'UNITARIO' && rotulo.indexOf('UNIT') !== 0) continue;
-            var bruto = null;
+            var brutoX = null;
             var distancia = Infinity;
             for (j = 0; j < palavras.length; j++) {
                 if (norm(palavras[j].text) !== 'BRUTO') continue;
@@ -763,126 +791,193 @@
                 var d = palavras[i].bbox.x0 - palavras[j].bbox.x1;
                 if (d < distancia) {
                     distancia = d;
-                    bruto = palavras[j];
+                    brutoX = centroX(palavras[j]);
                 }
             }
-            var x0 = bruto ? bruto.bbox.x0 : palavras[i].bbox.x0;
-            var x1 = palavras[i].bbox.x1;
-            unit = { x0: x0, x1: x1, xCenter: (x0 + x1) / 2 };
+            unit = brutoX == null ? centroX(palavras[i]) : (brutoX + centroX(palavras[i])) / 2;
         }
         for (i = 0; i < palavras.length; i++) {
             var totalNome = norm(palavras[i].text);
             if (totalNome !== 'TOTAL' && totalNome.indexOf('TOTAL') !== 0) continue;
-            if (unit && palavras[i].bbox.x0 < unit.xCenter) continue;
-            total = caixaPalavra(palavras[i]);
+            if (unit != null && palavras[i].bbox.x0 < unit) continue;
+            total = centroX(palavras[i]);
         }
-        if (!quant || !unit || !total) return null;
-        if (!(quant.xCenter < unit.xCenter && unit.xCenter < total.xCenter)) return null;
+        var cabecalhos = (quant != null ? 1 : 0) + (unit != null ? 1 : 0) + (total != null ? 1 : 0);
+        if (cabecalhos < 3 || !(quant < unit && unit < total)) return { colunas: null, cabecalhos: cabecalhos };
+        var largura = ((unit - quant) + (total - unit)) / 2;
+        if (largura < 24 || largura > 520) return { colunas: null, cabecalhos: cabecalhos };
         return {
-            esquerdo: (quant.xCenter + unit.xCenter) / 2,
-            direito: (unit.xCenter + total.xCenter) / 2
+            cabecalhos: cabecalhos,
+            colunas: {
+                origem: 'cabecalho',
+                quant: { centro: quant, min: quant - largura / 2, max: (quant + unit) / 2 },
+                unit: faixaEntre(quant, unit, total),
+                total: { centro: total, min: (unit + total) / 2, max: total + largura / 2 }
+            }
         };
+    }
+
+    function colunasDosDados(tokensPorLinha) {
+        var xs = [];
+        var i, j;
+        for (i = 0; i < tokensPorLinha.length; i++) {
+            var daLinha = tokensPorLinha[i].filter(function (t) { return t.xCenter != null; });
+            if (daLinha.length < 3) continue;
+            daLinha.sort(function (a, b) { return a.xCenter - b.xCenter; });
+            xs.push(daLinha[daLinha.length - 3].xCenter);
+            xs.push(daLinha[daLinha.length - 2].xCenter);
+            xs.push(daLinha[daLinha.length - 1].xCenter);
+        }
+        if (xs.length < 6) return null;
+        var ordenados = xs.slice().sort(function (a, b) { return a - b; });
+        var cortes = [];
+        for (i = 1; i < ordenados.length; i++) {
+            cortes.push({ indice: i, gap: ordenados[i] - ordenados[i - 1] });
+        }
+        cortes.sort(function (a, b) { return b.gap - a.gap; });
+        if (cortes.length < 2 || cortes[1].gap < 18) return null;
+        var limites = [cortes[0].indice, cortes[1].indice].sort(function (a, b) { return a - b; });
+        var grupos = [
+            ordenados.slice(0, limites[0]),
+            ordenados.slice(limites[0], limites[1]),
+            ordenados.slice(limites[1])
+        ];
+        if (!grupos[0].length || !grupos[1].length || !grupos[2].length) return null;
+        var q = mediana(grupos[0]);
+        var u = mediana(grupos[1]);
+        var t = mediana(grupos[2]);
+        if (!(q < u && u < t)) return null;
+        return {
+            origem: 'dados',
+            quant: { centro: q, min: q - (u - q) / 2, max: (q + u) / 2 },
+            unit: faixaEntre(q, u, t),
+            total: { centro: t, min: (u + t) / 2, max: t + (t - u) / 2 }
+        };
+    }
+
+    function escolherColunas(linhas, tokensPorLinha) {
+        var cabecalho = colunasDoCabecalho(linhas);
+        var dados = colunasDosDados(tokensPorLinha);
+        if (dados && (!cabecalho.colunas || cabecalho.cabecalhos < 2)) return dados;
+        if (dados && cabecalho.colunas) {
+            var meioCabecalho = cabecalho.colunas.unit.centro;
+            if (Math.abs(meioCabecalho - dados.unit.centro) > 40) return dados;
+        }
+        return cabecalho.colunas || dados;
     }
 
     function proximoDe(obtido, esperado) {
         var base = Math.max(Math.abs(esperado), 1);
-        return Math.abs(obtido - esperado) <= base * 0.02;
+        return Math.abs(obtido - esperado) <= base * 0.03;
     }
 
-    function precoDeUnitario(token) {
-        return !!(token && token.casas !== 3 && token.valor > 0 && token.valor <= 999.99);
+    function precoPlausivel(valor) {
+        return valor >= 10 && valor <= 150;
     }
 
-    function provaMatematica(tokens) {
+    function naFaixa(token, faixa) {
+        return !!(token && faixa && token.xCenter != null && token.xCenter >= faixa.min && token.xCenter <= faixa.max);
+    }
+
+    function provaMatematica(tokens, colunas) {
         var melhor = null;
         var i, j, k;
+        if (tokens.length < 3) return null;
         for (i = 0; i < tokens.length; i++) {
             for (j = 0; j < tokens.length; j++) {
-                if (i === j || !precoDeUnitario(tokens[j])) continue;
+                if (i === j) continue;
                 for (k = 0; k < tokens.length; k++) {
                     if (k === i || k === j) continue;
                     var a = tokens[i];
                     var b = tokens[j];
                     var c = tokens[k];
+                    if (!(b.valor > 0) || b.valor > 999.99) continue;
                     if (!proximoDe(a.valor * b.valor, c.valor)) continue;
+                    if (colunas && naFaixa(b, colunas.quant)) continue;
                     var score = 0;
-                    if (b.casas === 4) score += 4;
-                    if (a.casas === 3) score += 2;
-                    if (Math.min(a.valor, c.valor) < b.valor && b.valor < Math.max(a.valor, c.valor)) score += 2;
+                    if (precoPlausivel(b.valor)) score += 3;
+                    if (b.casas === 4) score += 2;
+                    if (a.casas === 3) score += 1;
                     if (b.valor < c.valor) score += 1;
+                    if (colunas && naFaixa(b, colunas.unit)) score += 4;
+                    if (colunas && naFaixa(a, colunas.quant)) score += 2;
+                    if (colunas && naFaixa(c, colunas.total)) score += 2;
                     if (!melhor || score > melhor.score) melhor = { token: b, score: score };
                 }
             }
         }
-        return melhor ? melhor.token : null;
+        if (!melhor || !precoPlausivel(melhor.token.valor)) return null;
+        return melhor.token;
     }
 
-    function tokenNaColuna(tokens, faixa) {
-        if (!faixa) return null;
-        var dentro = [];
-        var i;
-        for (i = 0; i < tokens.length; i++) {
-            var t = tokens[i];
-            if (t.xCenter == null) continue;
-            if (t.xCenter < faixa.esquerdo || t.xCenter > faixa.direito) continue;
-            if (!precoDeUnitario(t)) continue;
-            dentro.push(t);
-        }
-        if (!dentro.length) return null;
-        var quatro = dentro.filter(function (t) { return t.casas === 4; });
-        return (quatro.length ? quatro : dentro)[ (quatro.length ? quatro : dentro).length - 1 ];
-    }
-
-    function multiploIncompativel(quant, candidato) {
-        if (!(quant > 0) || !(candidato >= 100)) return false;
-        var razao = candidato / quant;
-        return razao >= 8 && razao <= 200;
-    }
-
-    function escolherBrutoUnit(tokens, faixa) {
-        var porColuna = tokenNaColuna(tokens, faixa);
-        var prova = provaMatematica(tokens);
-        if (porColuna) {
-            if (prova && !proximoDe(prova.valor, porColuna.valor)) {
-                return { token: prova, metodo: 'matematica', recusouQuant: false };
-            }
-            return { token: porColuna, metodo: 'coluna_x', recusouQuant: false };
-        }
-        if (prova) return { token: prova, metodo: 'matematica', recusouQuant: false };
-        var quatro = tokens.filter(function (t) { return t.casas === 4 && precoDeUnitario(t); });
-        if (quatro.length === 1) return { token: quatro[0], metodo: '4_casas', recusouQuant: false };
-        if (quatro.length > 1) return { token: quatro[quatro.length - 2], metodo: '4_casas', recusouQuant: false };
-        if (tokens.length >= 3) {
-            var penultimo = tokens[tokens.length - 2];
-            if (precoDeUnitario(penultimo)) return { token: penultimo, metodo: 'fallback', recusouQuant: false };
-        }
-        if (tokens.length === 2) {
-            var primeiro = tokens[0];
-            var segundo = tokens[1];
-            var primeiroEhQuant = primeiro.casas === 3 || (faixa && primeiro.xCenter != null && primeiro.xCenter < faixa.esquerdo);
-            if (primeiroEhQuant) {
-                var aceita = precoDeUnitario(segundo) && (
-                    segundo.casas === 4 || !multiploIncompativel(primeiro.valor, segundo.valor)
-                );
-                if (aceita) return { token: segundo, metodo: 'fallback', recusouQuant: false };
-                return { token: null, metodo: null, recusouQuant: true };
-            }
-        }
-        return { token: null, metodo: null, recusouQuant: false };
-    }
-
-    function resumoTokens(tokens) {
-        return tokens.map(function (t) {
-            return { raw: t.raw, casasDecimais: t.casas, xCenter: t.xCenter };
+    function tokenNaColunaMeio(tokens, colunas) {
+        if (!colunas || !colunas.unit) return null;
+        var dentro = tokens.filter(function (t) {
+            return naFaixa(t, colunas.unit) && t.valor > 0 && t.valor <= 150;
         });
+        if (!dentro.length) return null;
+        dentro.sort(function (a, b) {
+            return Math.abs(a.xCenter - colunas.unit.centro) - Math.abs(b.xCenter - colunas.unit.centro);
+        });
+        return dentro[0];
     }
 
-    function registrarLinhaCliente(info) {
-        if (typeof console === 'undefined' || !console.debug) return;
-        console.debug('pedido cliente', info);
-        if (info.recusouQuant && typeof console.warn === 'function') {
-            console.warn('pedido cliente: Bruto Unit não definido para não gravar a coluna Quant', info);
+    function tokenQuatroCasas(tokens, colunas) {
+        var quatro = tokens.filter(function (t) {
+            if (t.casas !== 4 || !(t.valor > 0) || t.valor > 150) return false;
+            if (colunas && (naFaixa(t, colunas.quant) || naFaixa(t, colunas.total))) return false;
+            return true;
+        });
+        if (quatro.length === 1) return quatro[0];
+        if (quatro.length > 1) return quatro[quatro.length - 1];
+        return null;
+    }
+
+    function candidatoDaColuna(tokens, faixa, lado) {
+        var i;
+        if (faixa) {
+            for (i = 0; i < tokens.length; i++) {
+                if (naFaixa(tokens[i], faixa) && tokens[i].valor > 0) return tokens[i];
+            }
         }
+        if (!tokens.length) return null;
+        return lado === 'esquerda' ? tokens[0] : tokens[tokens.length - 1];
+    }
+
+    function divisaoTotalQuant(tokens, colunas) {
+        if (tokens.length < 2) return null;
+        var quant = candidatoDaColuna(tokens, colunas && colunas.quant, 'esquerda');
+        var total = candidatoDaColuna(tokens, colunas && colunas.total, 'direita');
+        if (!quant || !total || quant === total || !(quant.valor > 0) || !(total.valor > 0)) return null;
+        if (colunas && naFaixa(total, colunas.unit)) return null;
+        var preco = arredondar2(total.valor / quant.valor);
+        if (!precoPlausivel(preco)) return null;
+        return { raw: total.raw + '/' + quant.raw, valor: preco, casas: 2, xCenter: null };
+    }
+
+    function escolherBrutoUnit(tokens, colunas) {
+        if (!tokens.length) return { token: null, metodo: null, motivo: 'sem tokens numericos na linha' };
+        var prova = provaMatematica(tokens, colunas);
+        if (prova) return { token: prova, metodo: 'matematica', motivo: null };
+        var meio = tokenNaColunaMeio(tokens, colunas);
+        if (meio) return { token: meio, metodo: 'coluna_x', motivo: null };
+        var quatro = tokenQuatroCasas(tokens, colunas);
+        if (quatro) return { token: quatro, metodo: '4_casas', motivo: null };
+        var divisao = divisaoTotalQuant(tokens, colunas);
+        if (divisao) return { token: divisao, metodo: 'divisao', motivo: null };
+        if (tokens.length === 2) {
+            var esquerda = tokens[0];
+            var direita = tokens[1];
+            var esquerdaEhQuant = esquerda.casas === 3 || (colunas && naFaixa(esquerda, colunas.quant));
+            if (esquerdaEhQuant && precoPlausivel(direita.valor) && !precoPlausivel(arredondar2(direita.valor / esquerda.valor))) {
+                return { token: direita, metodo: 'fallback', motivo: null };
+            }
+        }
+        return {
+            token: null,
+            metodo: null,
+            motivo: 'sem Bruto Unit seguro: prova, coluna do meio, 4 casas e Total/Quant nao fecharam'
+        };
     }
 
     function extrairNomeCliente(texto) {
@@ -908,49 +1003,70 @@
         var i;
         for (i = 0; i < linhas.length; i++) textoTodo.push(linhas[i].text);
         var nome = extrairNomeCliente(textoTodo.join('\n'));
-        var faixa = mapearFaixaBrutoUnit(linhas);
-        var dados = {};
-        var celulas = 0;
+        var preparadas = [];
         for (i = 0; i < linhas.length; i++) {
-            var linha = linhas[i];
-            var descricao = descricaoDoItem(linha);
-            if (!descricao) continue;
-            var dest = corteCliente(descricao);
-            var emb = dest ? embalagemCliente(descricao, dest) : null;
-            var tokens = tokensNumericos(linha);
-            var leitura = escolherBrutoUnit(tokens, faixa);
-            var valor = leitura.token ? leitura.token.valor : null;
-            if (dest && emb) {
-                var validas = (EMBALAGENS[dest.secao] || {})[dest.corte] || [];
-                if (validas.indexOf(emb) < 0) {
-                    if (emb === '1kg' && validas.indexOf('1x30kg') >= 0) emb = '1x30kg';
-                    else emb = null;
+            var linhaPrep = linhas[i];
+            var descricaoPrep = descricaoDoItem(linhaPrep);
+            if (!descricaoPrep) continue;
+            var destPrep = corteCliente(descricaoPrep);
+            var embPrep = destPrep ? embalagemCliente(descricaoPrep, destPrep) : null;
+            if (destPrep && embPrep) {
+                var validasPrep = (EMBALAGENS[destPrep.secao] || {})[destPrep.corte] || [];
+                if (validasPrep.indexOf(embPrep) < 0) {
+                    if (embPrep === '1kg' && validasPrep.indexOf('1x30kg') >= 0) embPrep = '1x30kg';
+                    else embPrep = null;
                 }
             }
-            registrarLinhaCliente({
-                descricao: descricao,
-                corte: dest ? dest.corte : null,
-                embalagem: emb || null,
-                tokensCandidatos: resumoTokens(tokens),
-                faixaBrutoUnit: faixa,
+            preparadas.push({
+                linha: linhaPrep,
+                descricao: descricaoPrep,
+                dest: destPrep,
+                emb: embPrep,
+                tokens: tokensNumericos(linhaPrep)
+            });
+        }
+        var colunas = escolherColunas(linhas, preparadas.filter(function (item) {
+            return item.dest && item.emb;
+        }).map(function (item) { return item.tokens; }));
+        var dados = {};
+        var celulas = 0;
+        var semPreco = [];
+        var diagnostico = [];
+        for (i = 0; i < preparadas.length; i++) {
+            var item = preparadas[i];
+            var leitura = escolherBrutoUnit(item.tokens, colunas);
+            var valor = leitura.token ? leitura.token.valor : null;
+            var registro = {
+                textoLinha: item.linha.text || item.descricao,
+                corte: item.dest ? item.dest.corte : null,
+                embalagem: item.emb || null,
+                tokensRaw: item.tokens.map(function (t) { return t.raw; }),
+                colunasX: colunas,
                 metodoEscolhido: leitura.metodo,
                 brutoUnitFinal: valor,
-                recusouQuant: !!leitura.recusouQuant,
-                inputEncontrado: !!(dest && emb && clienteNoDom(dest.secao, dest.corte, emb))
-            });
-            if (!dest || !emb) continue;
-            if (valor == null || valor <= 0 || valor > 999.99) continue;
-            var modo = (emb === '20x500g' || emb === '25x400g') ? 'pacote' : 'kg';
-            var jaExistia = dados[dest.secao]
-                && dados[dest.secao][dest.corte]
-                && dados[dest.secao][dest.corte][emb];
-            gravarCliente(dados, dest.secao, dest.corte, emb, valor, modo);
+                motivoDescarte: valor == null ? leitura.motivo : null,
+                inputEncontrado: !!(item.dest && item.emb && clienteNoDom(item.dest.secao, item.dest.corte, item.emb))
+            };
+            diagnostico.push(registro);
+            if (typeof console !== 'undefined' && console.debug) console.debug('pedido cliente', registro);
+            if (!item.dest || !item.emb) continue;
+            if (valor == null || valor <= 0 || valor > 999.99) {
+                semPreco.push(item.descricao);
+                continue;
+            }
+            var modo = (item.emb === '20x500g' || item.emb === '25x400g') ? 'pacote' : 'kg';
+            var jaExistia = dados[item.dest.secao]
+                && dados[item.dest.secao][item.dest.corte]
+                && dados[item.dest.secao][item.dest.corte][item.emb];
+            gravarCliente(dados, item.dest.secao, item.dest.corte, item.emb, valor, modo);
             if (!jaExistia) celulas += 1;
         }
-        return { cliente_nome: nome, dados: dados, celulas: celulas };
+        if (root) root.__DEBUG_OCR_CLIENTE = diagnostico;
+        if (typeof console !== 'undefined' && console.table) console.table(diagnostico);
+        return { cliente_nome: nome, dados: dados, celulas: celulas, sem_preco: semPreco, diagnostico: diagnostico };
     }
 
-    function preprocessarImagem(arquivo) {
+    function preprocessarImagem(arquivo, tipo) {
         return new Promise(function (resolve, reject) {
             if (!arquivo || !/^image\//.test(arquivo.type || '')) {
                 reject(new Error('arquivo'));
@@ -982,8 +1098,8 @@
                         var g = px[i + 1];
                         var b = px[i + 2];
                         var cinza = 0.299 * r + 0.587 * g + 0.114 * b;
-                        if (r > 120 && r > g + 30 && r > b + 30) cinza *= 0.7;
-                        cinza = (cinza - 128) * 1.4 + 128;
+                        if (tipo !== 'cliente' && r > 120 && r > g + 30 && r > b + 30) cinza *= 0.7;
+                        cinza = (cinza - 128) * (tipo === 'cliente' ? 1.15 : 1.4) + 128;
                         if (cinza < 0) cinza = 0;
                         if (cinza > 255) cinza = 255;
                         px[i] = px[i + 1] = px[i + 2] = cinza;
@@ -1013,7 +1129,7 @@
 
     function ler(arquivo, tipo, aoProgresso) {
         if (aoProgresso) aoProgresso('Preparando imagem...');
-        return preprocessarImagem(arquivo).then(function (dataUrl) {
+        return preprocessarImagem(arquivo, tipo).then(function (dataUrl) {
             if (!root || !root.Tesseract || !root.Tesseract.recognize) {
                 return Promise.reject(new Error('sem-tesseract'));
             }

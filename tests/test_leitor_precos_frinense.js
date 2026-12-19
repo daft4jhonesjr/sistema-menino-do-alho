@@ -237,7 +237,24 @@ assert.strictEqual(semTotal.DIANTEIRO['1kg'].valor, 44.5);
 const soTotal = leitor.parsearPedidoCliente({
     lines: [linha('Charque 1kg Ponta Agulha 10,000 365,00', 20)],
 });
-assert.strictEqual(soTotal.dados.jerkedbeef, undefined);
+assert.strictEqual(soTotal.dados.jerkedbeef['PONTA DE AGULHA']['1kg'].valor, 36.5);
+assert.notStrictEqual(soTotal.dados.jerkedbeef['PONTA DE AGULHA']['1kg'].valor, 10);
+
+const tresCasas = leitor.parsearPedidoCliente({
+    lines: [
+        linha('Charque 1kg Dianteiro 10,000 44,500 445,00', 20),
+        linha('Charque Kg Dianteiro 200,000 42,2000 8.440,00', 40),
+        linha('Charque 400g Dianteiro 250,000 18,0000 4.500,00', 60),
+    ],
+});
+assert.strictEqual(tresCasas.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 44.5);
+assert.notStrictEqual(tresCasas.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 10);
+assert.strictEqual(tresCasas.dados.jerkedbeef.DIANTEIRO['6x5kg'].valor, 42.2);
+assert.strictEqual(tresCasas.dados.jerkedbeef.DIANTEIRO['25x400g'].valor, 18);
+assert.strictEqual(tresCasas.sem_preco.length, 0);
+assert.ok(tresCasas.diagnostico.some(function (item) {
+    return item.corte === 'DIANTEIRO' && item.embalagem === '1kg' && item.brutoUnitFinal === 44.5 && item.textoLinha && item.tokensRaw && item.metodoEscolhido;
+}));
 
 function linhaComPalavras(y, itens) {
     return {
@@ -290,6 +307,68 @@ const ruidoOcr = leitor.parsearPedidoCliente({
 assert.strictEqual(ruidoOcr.dados.jerkedbeef.CUPIM['1kg'].valor, 44.5);
 assert.strictEqual(ruidoOcr.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 44.5);
 assert.strictEqual(ruidoOcr.dados.jerkedbeef.CUPIM['20x500g'], undefined);
+
+const virgulaDepois = leitor.parsearPedidoCliente({
+    lines: [{
+        text: 'Charque 1kg Dianteiro 10,000 44,5000 445,00',
+        bbox: { x0: 0, y0: 20, x1: 700, y1: 36 },
+        words: [
+            palavra('Charque', 10, 20, 60),
+            palavra('1kg', 80, 20),
+            palavra('Dianteiro', 130, 20, 80),
+            palavra('10,000', 250, 20),
+            palavra('44', 400, 20),
+            palavra(',5000', 448, 20),
+            palavra('445,00', 560, 20),
+        ],
+    }],
+});
+assert.strictEqual(virgulaDepois.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 44.5);
+assert.notStrictEqual(virgulaDepois.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 10);
+
+const semCabecalho = leitor.parsearPedidoCliente({
+    lines: [
+        linhaComPalavras(40, [
+            ['Charque', 10, 60], ['1kg', 80], ['Dianteiro', 130, 80],
+            ['10,000', 250], ['44,500', 400], ['445,00', 560],
+        ]),
+        linhaComPalavras(80, [
+            ['Charque', 10, 60], ['Kg', 80], ['Dianteiro', 130, 80],
+            ['200,000', 250], ['42,2000', 400], ['8.440,00', 560],
+        ]),
+        linhaComPalavras(120, [
+            ['Charque', 10, 60], ['400g', 80], ['Dianteiro', 140, 80],
+            ['250,000', 250], ['18,0000', 400], ['4.500,00', 560],
+        ]),
+    ],
+});
+assert.strictEqual(semCabecalho.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 44.5);
+assert.strictEqual(semCabecalho.dados.jerkedbeef.DIANTEIRO['6x5kg'].valor, 42.2);
+assert.strictEqual(semCabecalho.dados.jerkedbeef.DIANTEIRO['25x400g'].valor, 18);
+assert.strictEqual(semCabecalho.diagnostico[0].colunasX.origem, 'dados');
+
+const cabecalhoDeslocado = leitor.parsearPedidoCliente({
+    lines: [
+        linhaComPalavras(8, [['Quant', 400], ['Bruto', 500], ['Unit', 560], ['Bruto', 680], ['Total', 740]]),
+        linhaComPalavras(40, [
+            ['Charque', 10, 60], ['1kg', 80], ['Dianteiro', 130, 80],
+            ['10,000', 250], ['44,500', 400], ['445,00', 560],
+        ]),
+        linhaComPalavras(80, [
+            ['Charque', 10, 60], ['Kg', 80], ['Dianteiro', 130, 80],
+            ['200,000', 250], ['42,2000', 400], ['8.440,00', 560],
+        ]),
+    ],
+});
+assert.strictEqual(cabecalhoDeslocado.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 44.5);
+assert.notStrictEqual(cabecalhoDeslocado.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 10);
+
+const soQuant = leitor.parsearPedidoCliente({
+    lines: [linha('Charque 1kg Dianteiro 10,000', 20)],
+});
+assert.strictEqual(soQuant.dados.jerkedbeef, undefined);
+assert.deepStrictEqual(soQuant.sem_preco, ['Charque 1kg Dianteiro']);
+assert.ok(soQuant.diagnostico[0].motivoDescarte);
 
 assert.strictEqual(
     leitor.textoProgresso({ status: 'recognizing text', progress: 0.65 }),
