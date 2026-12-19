@@ -40,14 +40,29 @@
                 </div>
             </div>
 
-            <div class="flex flex-col sm:flex-row flex-wrap gap-2 mt-4">
-                <input type="file" id="pf-arquivo" accept="image/*" class="sr-only">
+            <div id="pf-area-upload" class="flex flex-col sm:flex-row flex-wrap items-center gap-2 mt-4 rounded-lg border border-dashed border-gray-300 dark:border-gray-600 px-4 py-3">
+                <input type="file" id="pf-arquivo" accept="image/*" multiple class="sr-only">
                 <button type="button" id="pf-btn-imagem" data-pf-acao class="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-md transition-colors">
                     <i data-lucide="image" class="w-4 h-4"></i>
                     Importar Imagem (Frinense / Pedido Cliente)
                 </button>
+                <p class="text-xs text-gray-500 dark:text-gray-400">Envie até 2 imagens por vez, ou arraste os arquivos para esta área.</p>
             </div>
         </section>
+
+    <div id="resumo-upload-fixo" class="hidden mb-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4 sm:p-6" role="status" aria-live="polite">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
+            <h3 class="text-lg font-bold text-emerald-700 dark:text-emerald-400">Resumo do upload</h3>
+            <button type="button" id="pf-limpar-resumo" class="inline-flex items-center gap-2 px-3 py-1.5 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 text-xs font-medium rounded-md">
+                Limpar resumo
+            </button>
+        </div>
+        <div id="resumo-upload-cards" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+        <div id="resumo-upload-ignorados" class="hidden mt-3 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-900/30 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
+            <p class="font-semibold">Ignorados / Revisão</p>
+            <ul id="resumo-upload-ignorados-lista" class="list-disc pl-5 mt-2"></ul>
+        </div>
+    </div>
 
     <div id="pf-alerta-ignorados" class="hidden mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="alert">
         <div class="flex items-start gap-2">

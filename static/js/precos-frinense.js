@@ -20,6 +20,8 @@
     var pedidosIgnorados = [];
     var arquivoPendente = null;
     var cortesExpandidos = {};
+    var escolhaTipoPendente = null;
+    var loteEmAndamento = false;
 
     var CLASSE_DIFF_POS = 'inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300';
     var CLASSE_DIFF_NEG = 'inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400';
@@ -564,16 +566,24 @@
         else modal.classList.add('hidden');
     }
 
-    function concluirLeitura(data) {
-        data = data || {};
-        if (data.ambigua || !data.tipo) {
-            overlay(false);
-            travar(false);
-            lendo = false;
-            abrirModalTipo(true);
-            mostrarAviso('Não deu para saber se a imagem é a tabela Frinense ou o pedido do cliente. Escolha o destino.', 'aviso');
-            return;
-        }
+    function pedirTipoImagem() {
+        overlay(false);
+        abrirModalTipo(true);
+        mostrarAviso('Não deu para saber se a imagem é a tabela Frinense ou o pedido do cliente. Escolha o destino.', 'aviso');
+        return new Promise(function (resolve) {
+            escolhaTipoPendente = resolve;
+        });
+    }
+
+    function resolverTipoImagem(tipo) {
+        abrirModalTipo(false);
+        if (!escolhaTipoPendente) return;
+        var resolver = escolhaTipoPendente;
+        escolhaTipoPendente = null;
+        resolver(tipo);
+    }
+
+    function aplicarLeituraSemMinimizar(data) {
         aplicarLeitura(data);
         if (data.tipo === 'frinense') frinenseCarregado = true;
         if (data.tipo === 'cliente') {
@@ -584,29 +594,118 @@
             marcarRevisaoIgnorados();
             mostrarPedidosIgnorados();
         }
-        aplicarMinimizacaoClienteVazios();
-        var qtd = data.celulas || 0;
-        var semPreco = data.sem_preco || [];
-        var lado = data.tipo === 'cliente' ? 'pedido do cliente' : 'tabela Frinense';
-        if (qtd > 0) {
-            var avisoOk = textoLeitura(qtd) + ' Destino: ' + lado + '.';
-            if (data.tipo === 'cliente' && (semPreco.length || pedidosIgnorados.length)) {
-                avisoOk += ' Há itens para conferir no alerta de pedido ignorado.';
-            }
-            mostrarAviso(avisoOk, (data.tipo === 'cliente' && pedidosIgnorados.length) ? 'aviso' : 'ok');
-        } else if (data.tipo === 'cliente' && pedidosIgnorados.length) {
-            mostrarAviso('Nenhum preço seguro foi preenchido. Confira os itens ignorados no alerta.', 'aviso');
-        } else if (data.data_tabela || data.cliente_nome) {
-            mostrarAviso(
-                'Leitura concluída, mas nenhum preço foi reconhecido. Confira o que foi preenchido e complete o restante na mão.',
-                'aviso'
-            );
-        } else {
-            mostrarAviso('Nenhum preço reconhecido nessa foto. Os campos continuam editáveis.', 'aviso');
-        }
     }
 
-    function lerImagem(arquivo, tipo) {
+    function limparResumoUpload() {
+        var painel = document.getElementById('resumo-upload-fixo');
+        var cards = document.getElementById('resumo-upload-cards');
+        var caixa = document.getElementById('resumo-upload-ignorados');
+        var lista = document.getElementById('resumo-upload-ignorados-lista');
+        if (cards) cards.innerHTML = '';
+        if (lista) lista.innerHTML = '';
+        if (caixa) caixa.classList.add('hidden');
+        if (painel) painel.classList.add('hidden');
+    }
+
+    function criarCardResumo(titulo, valor, detalhe, destaque) {
+        var card = document.createElement('div');
+        card.className = destaque
+            ? 'rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-900/30 px-4 py-3'
+            : 'rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50 px-4 py-3';
+        var rotulo = document.createElement('p');
+        rotulo.className = 'text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400';
+        rotulo.textContent = titulo;
+        var numero = document.createElement('p');
+        numero.className = destaque
+            ? 'mt-1 text-2xl font-bold text-amber-900 dark:text-amber-200'
+            : 'mt-1 text-2xl font-bold text-gray-900 dark:text-white';
+        numero.textContent = valor;
+        var texto = document.createElement('p');
+        texto.className = 'mt-1 text-xs text-gray-600 dark:text-gray-400';
+        texto.textContent = detalhe;
+        card.appendChild(rotulo);
+        card.appendChild(numero);
+        card.appendChild(texto);
+        return card;
+    }
+
+    function mostrarResumoUpload(resumo) {
+        var painel = document.getElementById('resumo-upload-fixo');
+        var cards = document.getElementById('resumo-upload-cards');
+        var caixa = document.getElementById('resumo-upload-ignorados');
+        var lista = document.getElementById('resumo-upload-ignorados-lista');
+        if (!painel || !cards) return;
+        cards.innerHTML = '';
+        var nomes = (resumo.arquivos || []).map(function (item) { return item.nome; }).join(', ');
+        cards.appendChild(criarCardResumo(
+            'Arquivos processados',
+            String((resumo.arquivos || []).length),
+            nomes || 'Nenhum arquivo processado.',
+            false
+        ));
+        cards.appendChild(criarCardResumo(
+            'Frinense',
+            String(resumo.frinenseCelulas || 0),
+            resumo.frinenseNesteLote ? 'carregada' : 'não enviada neste lote',
+            false
+        ));
+        cards.appendChild(criarCardResumo(
+            'Cliente',
+            String(resumo.clienteCelulas || 0),
+            resumo.clienteNesteLote
+                ? ((resumo.clienteCelulas || 0) === 1 ? '1 pedido/item preenchido' : (resumo.clienteCelulas || 0) + ' pedidos/itens preenchidos')
+                : 'não enviado neste lote',
+            false
+        ));
+        var ignorados = resumo.ignorados || [];
+        cards.appendChild(criarCardResumo(
+            'Ignorados / Revisão',
+            String(ignorados.length),
+            ignorados.length ? 'Confira a lista abaixo antes de salvar.' : 'Nenhum item ignorado neste lote.',
+            ignorados.length > 0
+        ));
+        if (lista) lista.innerHTML = '';
+        if (caixa) {
+            if (!ignorados.length) {
+                caixa.classList.add('hidden');
+            } else {
+                var i;
+                for (i = 0; i < ignorados.length; i++) {
+                    var item = ignorados[i];
+                    var li = document.createElement('li');
+                    li.textContent = (item.descricao || item.texto || 'Item sem descrição') + (item.motivo ? ' — ' + item.motivo : '');
+                    lista.appendChild(li);
+                }
+                caixa.classList.remove('hidden');
+            }
+        }
+        painel.classList.remove('hidden');
+    }
+
+    function progressoDoArquivo(indice, total) {
+        return function (mensagem) {
+            var prefixo = total > 1 ? ('Lendo arquivo ' + indice + ' de ' + total + '... ') : '';
+            definirProgresso(prefixo + (mensagem || 'Preparando imagem...'));
+        };
+    }
+
+    function lerArquivoDetectado(arquivo, tipo, indice, total) {
+        var leitor = window.LeitorPrecosFrinense;
+        var aoProgresso = progressoDoArquivo(indice, total);
+        aoProgresso('Preparando imagem...');
+        return leitor.ler(arquivo, tipo || 'auto', aoProgresso).then(function (data) {
+            data = data || {};
+            if (!tipo && (data.ambigua || !data.tipo)) {
+                return pedirTipoImagem().then(function (escolhido) {
+                    travar(true);
+                    return leitor.ler(arquivo, escolhido, aoProgresso);
+                });
+            }
+            return data;
+        });
+    }
+
+    function processarLote(arquivos, avisoLimite) {
         if (ocupado()) return;
         var leitor = window.LeitorPrecosFrinense;
         if (!leitor || !window.Tesseract || !window.Tesseract.recognize) {
@@ -616,22 +715,84 @@
             );
             return;
         }
-        arquivoPendente = arquivo;
+        loteEmAndamento = true;
         lendo = true;
         travar(true);
-        definirProgresso('Preparando imagem...');
-        leitor.ler(arquivo, tipo || 'auto', definirProgresso).then(function (data) {
-            concluirLeitura(data || {});
-        }).catch(function () {
-            mostrarAviso(
-                'Não foi possível ler essa imagem. Tente outra foto ou preencha os campos na mão.',
-                'erro'
-            );
+        limparResumoUpload();
+        var resumo = {
+            arquivos: [],
+            frinenseNesteLote: false,
+            clienteNesteLote: false,
+            frinenseCelulas: 0,
+            clienteCelulas: 0,
+            ignorados: []
+        };
+        var cadeia = Promise.resolve();
+        arquivos.forEach(function (arquivo, indice) {
+            cadeia = cadeia.then(function () {
+                arquivoPendente = arquivo;
+                return lerArquivoDetectado(arquivo, null, indice + 1, arquivos.length).then(function (data) {
+                    data = data || {};
+                    var registro = {
+                        nome: arquivo.name || ('arquivo ' + (indice + 1)),
+                        tipo: data.tipo || null,
+                        celulas: data.celulas || 0
+                    };
+                    resumo.arquivos.push(registro);
+                    if (!data.tipo) return;
+                    aplicarLeituraSemMinimizar(data);
+                    if (data.tipo === 'frinense') {
+                        resumo.frinenseNesteLote = true;
+                        resumo.frinenseCelulas += data.celulas || 0;
+                    }
+                    if (data.tipo === 'cliente') {
+                        resumo.clienteNesteLote = true;
+                        resumo.clienteCelulas += data.celulas || 0;
+                        resumo.ignorados = data.pedidos_ignorados || [];
+                    }
+                }).catch(function () {
+                    resumo.arquivos.push({
+                        nome: arquivo.name || ('arquivo ' + (indice + 1)),
+                        tipo: null,
+                        celulas: 0
+                    });
+                    mostrarAviso(
+                        'Não foi possível ler ' + (arquivo.name || 'a imagem') + '. Os demais arquivos do lote seguem normalmente.',
+                        'erro'
+                    );
+                });
+            });
+        });
+        cadeia.then(function () {
+            aplicarMinimizacaoClienteVazios();
+            mostrarResumoUpload(resumo);
+            var totalPrecos = (resumo.frinenseCelulas || 0) + (resumo.clienteCelulas || 0);
+            var avisoFinal = totalPrecos > 0
+                ? (textoLeitura(totalPrecos) + ' O resumo completo ficou no painel da página.')
+                : 'Nenhum preço reconhecido nesse envio. O resumo ficou no painel da página.';
+            if (avisoLimite) avisoFinal = avisoLimite + ' ' + avisoFinal;
+            mostrarAviso(avisoFinal, (avisoLimite || resumo.ignorados.length || totalPrecos === 0) ? 'aviso' : 'ok');
         }).then(function () {
+            var input = document.getElementById('pf-arquivo');
+            if (input) input.value = '';
             overlay(false);
             travar(false);
             lendo = false;
+            loteEmAndamento = false;
+            arquivoPendente = null;
         });
+    }
+
+    function receberArquivos(lista) {
+        var arquivos = Array.prototype.slice.call(lista || []);
+        var avisoLimite = '';
+        if (!arquivos.length) return;
+        if (arquivos.length > 2) {
+            avisoLimite = 'Você pode enviar no máximo 2 arquivos por vez. Apenas os 2 primeiros serão processados.';
+            mostrarAviso(avisoLimite, 'aviso');
+            arquivos = arquivos.slice(0, 2);
+        }
+        processarLote(arquivos, avisoLimite);
     }
 
     function iniciar() {
@@ -722,28 +883,42 @@
 
         var botaoImagem = document.getElementById('pf-btn-imagem');
         var inputImagem = document.getElementById('pf-arquivo');
+        var areaUpload = document.getElementById('pf-area-upload');
         if (botaoImagem && inputImagem) {
             botaoImagem.addEventListener('click', function () {
                 if (!ocupado()) inputImagem.click();
             });
             inputImagem.addEventListener('change', function () {
-                var arquivo = inputImagem.files && inputImagem.files[0];
+                var arquivos = inputImagem.files;
+                receberArquivos(arquivos);
                 inputImagem.value = '';
-                if (arquivo) lerImagem(arquivo, 'auto');
+            });
+        }
+        if (areaUpload) {
+            areaUpload.addEventListener('dragover', function (ev) {
+                ev.preventDefault();
+            });
+            areaUpload.addEventListener('drop', function (ev) {
+                ev.preventDefault();
+                if (!ocupado() && ev.dataTransfer) receberArquivos(ev.dataTransfer.files);
             });
         }
         var escolherFrinense = document.getElementById('pf-escolher-frinense');
         var escolherCliente = document.getElementById('pf-escolher-cliente');
         if (escolherFrinense) {
             escolherFrinense.addEventListener('click', function () {
-                abrirModalTipo(false);
-                if (arquivoPendente) lerImagem(arquivoPendente, 'frinense');
+                resolverTipoImagem('frinense');
             });
         }
         if (escolherCliente) {
             escolherCliente.addEventListener('click', function () {
-                abrirModalTipo(false);
-                if (arquivoPendente) lerImagem(arquivoPendente, 'cliente');
+                resolverTipoImagem('cliente');
+            });
+        }
+        var limparResumo = document.getElementById('pf-limpar-resumo');
+        if (limparResumo) {
+            limparResumo.addEventListener('click', function () {
+                limparResumoUpload();
             });
         }
         var botaoVazios = document.getElementById('pf-btn-vazios');
