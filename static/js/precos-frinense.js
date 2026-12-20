@@ -581,22 +581,26 @@
 
     function coletarBlocos(tbody) {
         var blocos = [];
-        var atual = null;
-        var filhos = tbody ? Array.prototype.slice.call(tbody.children) : [];
+        var filhos = tbody ? Array.prototype.slice.call(tbody.querySelectorAll('tr')) : [];
         var i;
+        var j;
         for (i = 0; i < filhos.length; i++) {
-            var tr = filhos[i];
-            if (tr.hasAttribute('data-corte-cabecalho')) {
-                atual = {
-                    cab: tr,
-                    secao: tr.getAttribute('data-secao'),
-                    corte: tr.getAttribute('data-corte'),
-                    linhas: []
-                };
-                blocos.push(atual);
-            } else if (atual && tr.getAttribute('data-emb')) {
-                atual.linhas.push(tr);
+            var cab = filhos[i];
+            if (!cab.hasAttribute('data-corte-cabecalho')) continue;
+            var bloco = {
+                cab: cab,
+                secao: cab.getAttribute('data-secao'),
+                corte: cab.getAttribute('data-corte'),
+                linhas: []
+            };
+            for (j = 0; j < filhos.length; j++) {
+                var tr = filhos[j];
+                if (!tr.getAttribute('data-emb')) continue;
+                if (tr.getAttribute('data-secao') !== bloco.secao) continue;
+                if (tr.getAttribute('data-corte') !== bloco.corte) continue;
+                bloco.linhas.push(tr);
             }
+            blocos.push(bloco);
         }
         return blocos;
     }
@@ -688,7 +692,10 @@
             if (botao) botao.textContent = '▾';
             if (selo) selo.classList.add('hidden');
         }
-        if (!podeMinimizar) return;
+        if (!podeMinimizar) {
+            aplicarModoExibicaoLinhasCorte();
+            return;
+        }
         for (i = 0; i < cabecalhos.length; i++) {
             var cab = cabecalhos[i];
             var secao = cab.getAttribute('data-secao');
@@ -714,6 +721,98 @@
                 var cliente = tr.querySelector('[data-lado="cliente"]');
                 if (campoClienteVazio(cliente) && !linhaEmRevisao(tr)) mostrarLinha(tr, false);
             }
+        }
+        aplicarModoExibicaoLinhasCorte();
+    }
+
+    function ambosPedidosCarregados() {
+        atualizarEstadosCarga();
+        return frinenseCarregado && clienteCarregado;
+    }
+
+    function chaveLinha(secao, corte, emb) {
+        return secao + '|' + corte + '|' + emb;
+    }
+
+    function ordenarLinhasCompactas(tbody, itensPreferidos) {
+        if (!tbody) return;
+        var filhos = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
+        var cabecalhos = [];
+        var linhas = [];
+        var mapa = {};
+        var i;
+        for (i = 0; i < filhos.length; i++) {
+            var tr = filhos[i];
+            if (tr.hasAttribute('data-corte-cabecalho')) cabecalhos.push(tr);
+            else if (tr.getAttribute('data-emb')) {
+                linhas.push(tr);
+                mapa[chaveLinha(tr.getAttribute('data-secao'), tr.getAttribute('data-corte'), tr.getAttribute('data-emb'))] = tr;
+            }
+        }
+        var secao = (cabecalhos[0] || linhas[0] || {}).getAttribute
+            ? (cabecalhos[0] || linhas[0]).getAttribute('data-secao')
+            : '';
+        var saida = [];
+        var usados = {};
+        function empurrar(corte, emb) {
+            var chave = chaveLinha(secao, corte, emb);
+            if (!corte || !emb || usados[chave] || !mapa[chave]) return;
+            usados[chave] = true;
+            saida.push(mapa[chave]);
+        }
+        for (i = 0; i < itensPreferidos.length; i++) {
+            if (itensPreferidos[i].secao !== secao) continue;
+            empurrar(itensPreferidos[i].corte, itensPreferidos[i].embalagem);
+        }
+        for (i = 0; i < ordemPadrao.itens.length; i++) {
+            if (ordemPadrao.itens[i].secao !== secao) continue;
+            empurrar(ordemPadrao.itens[i].corte, ordemPadrao.itens[i].embalagem);
+        }
+        for (i = 0; i < linhas.length; i++) {
+            empurrar(linhas[i].getAttribute('data-corte'), linhas[i].getAttribute('data-emb'));
+        }
+        for (i = 0; i < cabecalhos.length; i++) tbody.appendChild(cabecalhos[i]);
+        for (i = 0; i < saida.length; i++) tbody.appendChild(saida[i]);
+    }
+
+    function aplicarModoExibicaoLinhasCorte() {
+        var compacto = ambosPedidosCarregados();
+        var raiz = document.getElementById('pf-tabelas');
+        if (raiz) {
+            if (compacto) raiz.setAttribute('data-modo-exibicao', 'linhas-corte');
+            else raiz.removeAttribute('data-modo-exibicao');
+        }
+        var cabecalhos = document.querySelectorAll('tr[data-corte-cabecalho]');
+        var linhas = document.querySelectorAll('tr[data-secao][data-emb]');
+        var i;
+        for (i = 0; i < cabecalhos.length; i++) mostrarLinha(cabecalhos[i], !compacto);
+        for (i = 0; i < linhas.length; i++) {
+            var corteLinha = linhas[i].querySelector('[data-corte-linha]');
+            var sep = linhas[i].querySelector('[data-emb-sep]');
+            var rotulo = linhas[i].querySelector('[data-emb-rotulo]');
+            if (corteLinha) {
+                if (compacto) corteLinha.classList.remove('hidden');
+                else corteLinha.classList.add('hidden');
+            }
+            if (sep) {
+                if (compacto) sep.classList.remove('hidden');
+                else sep.classList.add('hidden');
+            }
+            if (rotulo) {
+                if (compacto) {
+                    rotulo.className = 'ml-1 px-2 py-0.5 text-xs font-semibold rounded-full bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300';
+                } else {
+                    rotulo.className = 'text-sm font-medium text-gray-900 dark:text-gray-100';
+                }
+            }
+        }
+        var tbodies = document.querySelectorAll('#pf-tabelas tbody');
+        var usarCliente = ordemAtual === 'cliente' && (ordemCliente.length || ordemCortesCliente.length);
+        var itens = usarCliente ? ordemCliente : ordemPadrao.itens;
+        var cortes = usarCliente ? ordemCortesCliente : ordemPadrao.cortes;
+        for (i = 0; i < tbodies.length; i++) {
+            if (compacto) ordenarLinhasCompactas(tbodies[i], itens);
+            else reordenarSecao(tbodies[i], cortes, itens);
         }
     }
 

@@ -128,7 +128,9 @@
                             {% for emb in corte.embalagens %}
                             <tr class="hover:bg-emerald-50 dark:hover:bg-emerald-900/20" data-secao="{{ secao.id }}" data-corte="{{ corte.nome }}" data-emb="{{ emb.id }}">
                                 <td class="px-3 py-2 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-gray-100">
-                                    {{ emb.rotulo }}
+                                    <span data-corte-linha class="hidden font-semibold text-gray-900 dark:text-gray-100">{{ corte.nome }}</span>
+                                    <span data-emb-sep class="hidden text-gray-400 dark:text-gray-500"> — </span>
+                                    <span data-emb-rotulo class="ml-0 px-0 py-0 text-sm font-medium text-gray-900 dark:text-gray-100">{{ emb.rotulo }}</span>
                                     {% if emb.id == '6x5kg' %}
                                     <span class="ml-1 px-2 py-0.5 text-xs font-semibold rounded-full bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">= 2x5</span>
                                     {% endif %}
