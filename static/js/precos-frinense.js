@@ -130,6 +130,66 @@
         return valor;
     }
 
+    function numeroAtributo(tr, nome) {
+        if (!tr) return null;
+        var bruto = tr.getAttribute(nome);
+        if (bruto == null || bruto === '') return null;
+        var n = Number(bruto);
+        if (!isFinite(n) || n <= 0) return null;
+        return n;
+    }
+
+    function guardarValoresPacoteKg(tr) {
+        if (!tr) return;
+        var emb = tr.getAttribute('data-emb');
+        var fator = FATORES[emb];
+        var input = tr.querySelector('[data-lado="cliente"]');
+        if (!fator || !input) {
+            tr.removeAttribute('data-valor-pacote');
+            tr.removeAttribute('data-valor-kg');
+            return;
+        }
+        var valor = parsePreco(input.value);
+        if (valor == null) {
+            tr.removeAttribute('data-valor-pacote');
+            tr.removeAttribute('data-valor-kg');
+            return;
+        }
+        var box = tr.querySelector('[data-modo]');
+        var modo = box ? (box.getAttribute('data-valor') || 'auto') : 'kg';
+        var pacote;
+        var kg;
+        if (modo === 'kg' || (modo !== 'pacote' && valor >= LIMIAR)) {
+            kg = valor;
+            pacote = valor * fator;
+        } else {
+            pacote = valor;
+            kg = valor / fator;
+        }
+        tr.setAttribute('data-valor-pacote', String(pacote));
+        tr.setAttribute('data-valor-kg', String(kg));
+    }
+
+    function aplicarModoCliente(tr, modoNovo) {
+        if (!tr) return;
+        var box = tr.querySelector('[data-modo]');
+        var input = tr.querySelector('[data-lado="cliente"]');
+        if (!box) return;
+        guardarValoresPacoteKg(tr);
+        box.setAttribute('data-valor', modoNovo);
+        pintarModo(box);
+        if (input && FATORES[tr.getAttribute('data-emb')]) {
+            if (modoNovo === 'kg') {
+                var kg = numeroAtributo(tr, 'data-valor-kg');
+                if (kg != null) input.value = fmtNumero(kg);
+            } else if (modoNovo === 'pacote') {
+                var pacote = numeroAtributo(tr, 'data-valor-pacote');
+                if (pacote != null) input.value = fmtNumero(pacote);
+            }
+        }
+        atualizarLinha(tr);
+    }
+
     function destacar(el, classe) {
         if (!el) return;
         el.classList.add(classe);
@@ -238,17 +298,22 @@
             }
         }
         var badge = tr.querySelector('[data-diff]');
-        if (!badge) return;
+        if (!badge) {
+            guardarValoresPacoteKg(tr);
+            return;
+        }
         if (fri == null || cliKg == null) {
             badge.textContent = '—';
             badge.className = CLASSE_DIFF_VAZIO;
             badge.removeAttribute('title');
+            guardarValoresPacoteKg(tr);
             return;
         }
         var diff = Math.round((cliKg - fri) * 100) / 100;
         badge.textContent = fmtDiff(diff);
         badge.className = diff >= 0 ? CLASSE_DIFF_POS : CLASSE_DIFF_NEG;
         badge.title = 'Cliente R$ ' + fmtNumero(cliKg) + '/kg − Frinense R$ ' + fmtNumero(fri) + '/kg';
+        guardarValoresPacoteKg(tr);
     }
 
     function recalcularTudo() {
@@ -268,6 +333,8 @@
                     box.setAttribute('data-valor', 'auto');
                     pintarModo(box);
                 }
+                tr.removeAttribute('data-valor-pacote');
+                tr.removeAttribute('data-valor-kg');
             }
         }
     }
@@ -981,10 +1048,8 @@
                 if (!btn) return;
                 var box = btn.closest('[data-modo]');
                 if (!box) return;
-                box.setAttribute('data-valor', btn.getAttribute('data-modo-val'));
-                pintarModo(box);
                 var tr = box.closest('tr');
-                if (tr) atualizarLinha(tr);
+                aplicarModoCliente(tr, btn.getAttribute('data-modo-val'));
             });
             tabelas.addEventListener('input', function (ev) {
                 var tr = ev.target.closest ? ev.target.closest('tr[data-secao]') : null;
