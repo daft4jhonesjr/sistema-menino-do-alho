@@ -1065,6 +1065,35 @@
         return { ordemCliente: ordemCliente, ordemCortes: ordemCortes };
     }
 
+    function ehLinhaMetadadoPedido(texto) {
+        var s = String(texto || '');
+        if (!s) return false;
+        if (/dt\.?\s*(pedido|entrega|faturamento|emiss[aã]o|vencimento)/i.test(s)) return true;
+        if (/forma\s+pgto/i.test(s)) return true;
+        if (/esp[eé]cie\s*:/i.test(s)) return true;
+        return false;
+    }
+
+    function temAbreviacaoDianteiro(texto) {
+        return /(?:^|[^A-Za-z])(?:dint|dt)\.?(?![A-Za-z])/i.test(String(texto || ''));
+    }
+
+    function dianteiroComEmbalagemAFrente(texto) {
+        return /\b(?:dianteiro|dint\.?|dt\.?)\s*[:\-]?\s*(?:\d+\s*[xX×]\s*\d+(?:\s*(?:g|kg))?|400\s*g|500\s*g|1\s*kg)\b/i.test(String(texto || ''));
+    }
+
+    function abreviacaoDianteiroSemEmbalagem(textoLinha, descricao) {
+        var temAbrev = temAbreviacaoDianteiro(textoLinha) || temAbreviacaoDianteiro(descricao);
+        if (!temAbrev) return false;
+        return !dianteiroComEmbalagemAFrente(textoLinha) && !dianteiroComEmbalagemAFrente(descricao);
+    }
+
+    function destDianteiroDaLinha(texto) {
+        var s = norm(texto);
+        var maxbeef = s.indexOf('MAXBEEF') >= 0 || (s.indexOf('SABOR') >= 0 && s.indexOf('AGRESTE') >= 0);
+        return { secao: maxbeef ? 'maxbeef' : 'jerkedbeef', corte: 'DIANTEIRO' };
+    }
+
     function parsearPedidoCliente(ocrData) {
         var ocr = ocrData || {};
         var linhas = linhasDe(ocr);
@@ -1076,9 +1105,15 @@
         var preparadas = [];
         for (i = 0; i < linhas.length; i++) {
             var linhaPrep = linhas[i];
+            var textoLinhaPrep = (linhaPrep && linhaPrep.text) || '';
             var descricaoPrep = descricaoDoItem(linhaPrep);
+            if (ehLinhaMetadadoPedido(textoLinhaPrep) || ehLinhaMetadadoPedido(descricaoPrep)) continue;
+            if (abreviacaoDianteiroSemEmbalagem(textoLinhaPrep, descricaoPrep)) continue;
             if (!descricaoPrep) continue;
             var destPrep = corteCliente(descricaoPrep);
+            if (!destPrep && (dianteiroComEmbalagemAFrente(descricaoPrep) || dianteiroComEmbalagemAFrente(textoLinhaPrep))) {
+                destPrep = destDianteiroDaLinha(descricaoPrep || textoLinhaPrep);
+            }
             var embPrep = destPrep ? embalagemCliente(descricaoPrep, destPrep) : null;
             if (destPrep && embPrep) {
                 var validasPrep = (EMBALAGENS[destPrep.secao] || {})[destPrep.corte] || [];

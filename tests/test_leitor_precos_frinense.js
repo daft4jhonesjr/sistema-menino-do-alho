@@ -431,8 +431,8 @@ assert.strictEqual(ordemPorY.pedidos_ignorados[0].embalagem, '1kg');
 
 const aliasesCliente = leitor.parsearPedidoCliente({
     lines: [
-        linha('Charque Kg DT 9,000 42,2000 379,80', 20),
-        linha('Charque 1kg DT. 4,000 44,5000 178,00', 40),
+        linha('Charque DT 6x5 9,000 42,2000 379,80', 20),
+        linha('Charque DT. 1kg 4,000 44,5000 178,00', 40),
         linha('Charque Kg DIANT 8,000 41,0000 328,00', 60),
         linha('Charque Kg PONT 6,000 34,2000 205,20', 80),
         linha('Charque Kg P.A. 5,000 33,1000 165,50', 100),
@@ -488,6 +488,45 @@ assert.ok(aliasesCliente.ordemCliente.some(function (item) {
 }));
 assert.ok(aliasesCliente.ordemCliente.some(function (item) {
     return item.corte === 'LAGARTO PLANO' && item.embalagem === '20x500g';
+}));
+
+const cabecalhoPedido = leitor.parsearPedidoCliente({
+    lines: [
+        linha('Dt. Pedido: 17/12/26, Dt. Entrega: 27/12/26, Dt. Faturamento: 17/12/26, Forma Pgto: 904 Parc.3x 28/35/42, Espécie:', 10),
+        linha('Charque 1kg Dianteiro 4,000 44,5000 178,00', 40),
+        linha('Charque 400g Dianteiro 250,000 18,0000 4.500,00', 70),
+        linha('Charque Kg Dianteiro 9,000 42,2000 379,80', 100),
+    ],
+});
+assert.strictEqual(cabecalhoPedido.pedidos_ignorados.length, 0);
+assert.strictEqual(cabecalhoPedido.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 44.5);
+assert.strictEqual(cabecalhoPedido.dados.jerkedbeef.DIANTEIRO['25x400g'].valor, 18);
+assert.strictEqual(cabecalhoPedido.dados.jerkedbeef.DIANTEIRO['6x5kg'].valor, 42.2);
+assert.ok(!cabecalhoPedido.diagnostico.some(function (item) {
+    return /Dt\.\s*Pedido/i.test(item.textoLinha);
+}));
+
+const dianteiroAbreviado = leitor.parsearPedidoCliente({
+    lines: [
+        linha('Charque DT 2x5 9,000 42,2000 379,80', 20),
+        linha('Charque DT. 1 kg 4,000 44,5000 178,00', 40),
+        linha('Charque Dint. 25 x 400 10,000 18,0000 180,00', 60),
+        linha('Charque Dianteiro 20x500 8,000 23,0500 184,40', 80),
+        linha('Charque DT 400g 5,000 18,6400 93,20', 100),
+        linha('Charque Kg DT 7,000 41,0000 287,00', 120),
+        linha('Obs DT sem embalagem 1,000 10,0000 10,00', 140),
+    ],
+});
+assert.strictEqual(dianteiroAbreviado.dados.jerkedbeef.DIANTEIRO['6x5kg'].valor, 42.2);
+assert.strictEqual(dianteiroAbreviado.dados.jerkedbeef.DIANTEIRO['1kg'].valor, 44.5);
+assert.strictEqual(dianteiroAbreviado.dados.jerkedbeef.DIANTEIRO['25x400g'].valor, 18.64);
+assert.strictEqual(dianteiroAbreviado.dados.jerkedbeef.DIANTEIRO['20x500g'].valor, 23.05);
+assert.strictEqual(dianteiroAbreviado.pedidos_ignorados.length, 0);
+assert.ok(!dianteiroAbreviado.diagnostico.some(function (item) {
+    return /Charque Kg DT/.test(item.textoLinha) || /Obs DT sem embalagem/.test(item.textoLinha);
+}));
+assert.ok(dianteiroAbreviado.diagnostico.some(function (item) {
+    return /Dint\./.test(item.textoLinha) && item.corte === 'DIANTEIRO';
 }));
 
 assert.strictEqual(
